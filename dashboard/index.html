@@ -26,7 +26,7 @@
     <section class="hero" aria-labelledby="page-title">
       <div>
         <h1 id="page-title">Which pre-token protocol would be worth the most if it launched a token tomorrow?</h1>
-        <p class="lede">Token Radar fits one model to the protocols that already trade, then prices every pre-token protocol the same way: a size curve on TVL, a category effect, and the odds that a peer its age ever records a token. Live tokens are shown separately at market value.</p>      </div>
+        <p class="lede">Token Radar fits one model to the protocols that already trade, then prices every pre-token protocol the same way: a quadratic size curve on TVL, a discount for chain breadth, and logistic launch odds from age, size, growth and the category's own token record. Live tokens are shown separately at market value.</p>      </div>
       <dl class="stats" aria-label="Snapshot statistics">
         <div class="stat"><dt>Protocols ranked</dt><dd id="s-ranked">—</dd></div>
         <div class="stat"><dt>Value miss, walk-forward</dt><dd id="s-miss">—</dd></div>
@@ -171,8 +171,8 @@
 
     <section class="method" aria-labelledby="method-title">
       <h2 id="method-title">How the ranking works</h2>
-      <p><strong>Launch value.</strong> One size curve is fitted to the protocols that already trade: log market cap on log TVL. Each category gets its own effect — the average log residual of its live peers — so lending is priced like lending, not like DEXs. No live peer: 1.00x.</p>
-      <p><strong>Token odds.</strong> For every age band, the odds are the share of snapshot peers in that band that went on to record a token. Older peers record more often, so the odds rise with age — a base rate, not a prediction.</p>
+      <p><strong>Launch value.</strong> One size curve is fitted to the protocols that already trade: log market cap on log TVL and its square, so the price for TVL flattens as protocols grow, times a chain-breadth factor — more chains price lower per TVL. The curve is fitted on every token-bearing protocol outside the custodial categories (88 peers), not only the giants above the watchlist floor: the wider set is what lets the curve price later listings. A category effect is tested (each category's median residual, shrunk toward the market) and rejected by the ladder, so it is not applied — every category is priced by the same curve.</p>
+      <p><strong>Token odds.</strong> A logistic model on 440 dated peers: the log-odds of ever recording a token rise with age and size, fall with a recent TVL spike, and follow the protocol's own category token share. A protocol with no listed date gets the overall base rate. The odds beat the old four age bands on both held-out tests (Brier 0.206 vs 0.209 leave-one-out, 0.261 vs 0.323 walk-forward).</p>
       <p><strong>Range.</strong> The printed P25–P75 range comes from the model's residuals: half of the live peers' real caps fall inside a range that wide, four fifths inside P10–P90.</p>
       <p><strong>Verdict.</strong> Your slice of a drop is the implied value times the drop share times your ticket over TVL. Gas (setup + weekly + claim) and the T-bill return you give up on the ticket are costs; net is slice minus costs, and net per hour divides by the time the plan takes. Net of $25 or more is FARM, $0 or more is MARGINAL, anything less is SKIP. Change the ticket, drop share, horizon or T-bill above and every verdict recomputes. An estimate, not a price and not investment advice.</p>
       <p class="method-meta" id="method-meta"></p>

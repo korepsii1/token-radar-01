@@ -1,4 +1,4 @@
-/* Token Radar radar-3. Renders window.RADAR. No network, no clock. */
+/* Token Radar radar-4. Renders window.RADAR. No network, no clock. */
 (function () {
   'use strict';
   var DATA = window.RADAR;
@@ -7,7 +7,7 @@
   var M = DATA.model || {};
   var rows = DATA.rows || [];
   var live = DATA.live || [];
-  var R3 = isFinite(M.size_intercept) && isFinite(M.size_slope) && Array.isArray(M.odds_bands);
+  var R4 = isFinite(M.size_intercept) && isFinite(M.size_slope) && isFinite(M.size_quad) && Array.isArray(M.odds_bands);
   var VD = M.verdict || {};
   var DEF = { ticket: 5000, drop: 0.07, hor: 12, tbill: 0.04, gasS: 8, gasW: 2, gasC: 3 };
   var econ = {
@@ -50,7 +50,7 @@
   function $(id) { return document.getElementById(id); }
   function mr(a, b) { return '<div class="math-row"><span>' + a + '</span><span>' + b + '</span></div>'; }
 
-  /* radar-3 model: recompute + odds band */
+  /* radar-4 model: quadratic size curve + chain factor + logistic odds */
   function bandFor(y) {
     var bands = M.odds_bands || [];
     for (var i = 0; i < bands.length; i++) {
@@ -63,19 +63,28 @@
     // Applied effect from the row; M.category_effects is tested-only (recompute breaks if used).
     return isFinite(row.category_effect) ? row.category_effect : 1;
   }
+  function chainCountOf(row) {
+    return isFinite(row.chain_count) ? row.chain_count : (row.chains || []).length;
+  }
+  function chainFactor(row) {
+    var c = isFinite(M.chain_coef) ? M.chain_coef : 0;
+    return Math.exp(c * Math.log(Math.max(1, chainCountOf(row))));
+  }
   function oddsOf(row) {
     if (isFinite(row.launch_odds)) return row.launch_odds;
     var b = bandFor(isFinite(row.age_years) ? row.age_years : (row.age_days || 0) / 365.25);
     return b ? b.record_share : 0;
   }
   function sizeValue(row) {
-    return row.size_value_usd || Math.exp(M.size_intercept + M.size_slope * Math.log(row.tvl_usd));
+    if (row.size_value_usd) return row.size_value_usd;
+    var lt = Math.log(row.tvl_usd);
+    return Math.exp(M.size_intercept + M.size_slope * lt + (isFinite(M.size_quad) ? M.size_quad : 0) * lt * lt);
   }
-  function launchValue(row) { return sizeValue(row) * catEffect(row); }
+  function launchValue(row) { return sizeValue(row) * catEffect(row) * chainFactor(row); }
   function recompute(row) {
     var lv = launchValue(row), odds = oddsOf(row);
     var implied = Math.max(1, Math.round(lv * odds));
-    return { size: sizeValue(row), ce: catEffect(row), launch: lv, odds: odds, implied: implied };
+    return { size: sizeValue(row), cf: chainFactor(row), ce: catEffect(row), launch: lv, odds: odds, implied: implied };
   }
   function fnv1a(s) {
     var h = 0x811c9dc5;
@@ -98,12 +107,12 @@
   /* Bear case: one sentence, first rule wins; row data only. */
   function bearCase(r) {
     var o = oddsOf(r), p25 = r.implied_p25_usd, p75 = r.implied_p75_usd;
-    if (R3 && o < 0.4) return 'Bear case: only about ' + Math.round(o * 100) + '% of peers this young record a token, so the launch itself is far from certain.';
+    if (R4 && o < 0.4) return 'Bear case: the model gives only about ' + Math.round(o * 100) + '% odds that this protocol ever records a token, so the launch itself is far from certain.';
     if (isFinite(p25) && isFinite(p75) && p75 / p25 > 9) return 'Bear case: the value range is wide (P25–P75 spans ' + (p75 / p25).toFixed(0) + 'x), so the point estimate is fragile.';
     if (r.change_7d < 0) return 'Bear case: TVL fell ' + Math.abs(r.change_7d).toFixed(1) + '% in the last 7 days, so the base the value rests on is shrinking.';
     var q = r.implied_value_usd / r.tvl_usd;
     if (q < 0.02) return 'Bear case: at this TVL the implied token value is only ~' + (q * 100).toFixed(1) + '% of TVL, so most of the value is already in the deposits, not the token.';
-    var r2 = R3 ? ' (R² ' + M.size_r2.toFixed(2) + ')' : '';
+    var r2 = R4 ? ' (R² ' + M.size_r2.toFixed(2) + ')' : '';
     return 'Bear case: the value rests on a fitted size curve' + r2 + ', so a protocol that breaks the size pattern can be worth far less than the model says.';
   }
 
@@ -207,14 +216,14 @@
   function verify() {
     var checks = [];
     var n = rows.length, i;
-    if (R3) {
+    if (R4) {
       var bad = 0;
       for (i = 0; i < n; i++) {
         var rc = recompute(rows[i]);
         if (Math.abs(rc.implied - rows[i].implied_value_usd) > Math.max(1, rows[i].implied_value_usd * 0.001)) bad++;
       }
       checks.push({ label: (n - bad) + '/' + n + ' rows recomputed', ok: bad === 0 });
-    } else checks.push({ label: 'rows recomputed (needs radar-3 data)', ok: null });
+    } else checks.push({ label: 'rows recomputed (needs radar-4 data)', ok: null });
     var ranksOk = true, riseOk = true;
     for (i = 0; i < n; i++) {
       if (rows[i].rank !== i + 1) ranksOk = false;
@@ -291,7 +300,7 @@
     // stats
     var nw = rows.filter(isWatch).length;
     $('s-ranked').innerHTML = rows.length + ' <small>· ' + nw + ' watchlist</small>';
-    if (R3) {
+    if (R4) {
       $('s-miss').innerHTML = fmtX(M.value_miss_wf) + ' <small>vs ' + fmtX(M.value_miss_flat_wf) + ' flat</small>';
       $('s-range').innerHTML = Math.round(M.range_within_p2575 * 100) + '% <small>· ' + Math.round(M.range_within_p1090 * 100) + '%</small>';
       $('s-brier').innerHTML = M.odds_brier.toFixed(3) + ' <small>vs ' + M.odds_brier_base.toFixed(3) + ' base</small>';
@@ -300,15 +309,13 @@
       $('s-terms').innerHTML = kv + ' of ' + tv.length + ' <small>· ' + ko + ' of ' + to.length + '</small>';
     } else ['s-miss', 's-range', 's-brier', 's-terms'].forEach(function (id) { $(id).textContent = '—'; });
     // formula line
-    if (R3) {
-      var bands = (M.odds_bands || []).map(function (b) {
-        return (b.max_years === null || b.max_years === undefined ? b.min_years + 'y+' : b.min_years + '–' + b.max_years + 'y') + ' ' + Math.round(b.record_share * 100) + '%';
-      }).join(' · ');
-      $('formula').innerHTML = 'implied value = launch value × odds · launch value = exp(' + M.size_intercept.toFixed(2) + ' + ' + M.size_slope.toFixed(3) + ' · ln TVL) × category effect · fit on ' + M.size_n + ' peers, R² ' + M.size_r2.toFixed(2) + ' &nbsp;·&nbsp; odds by age: ' + esc(bands);
-      $('method-meta').textContent = 'Model ' + DATA.model_version + ': ln(mcap) = ' + M.size_intercept.toFixed(3) + ' + ' + M.size_slope.toFixed(3) + ' ln(TVL) on ' + M.size_n + ' live peers (R² ' + M.size_r2.toFixed(2) + ').';
+    if (R4) {
+      var beta = M.odds_beta || [];
+      $('formula').innerHTML = 'implied value = launch value × odds · launch value = exp(' + M.size_intercept.toFixed(2) + ' + ' + M.size_slope.toFixed(3) + ' · ln TVL ' + (M.size_quad < 0 ? '− ' : '+ ') + Math.abs(M.size_quad).toFixed(3) + ' · ln² TVL) × chains<sup>' + M.chain_coef.toFixed(3) + '</sup> · fit on ' + M.size_n + ' peers, R² ' + M.size_r2.toFixed(2) + ' &nbsp;·&nbsp; odds: logistic, Brier ' + M.odds_brier.toFixed(3) + ' (base ' + M.odds_brier_base.toFixed(3) + ')' + (beta.length === 5 ? ' · log-odds = ' + beta[0].toFixed(2) + ' + ' + beta[1].toFixed(2) + ' ln(1+age) + ' + beta[2].toFixed(2) + ' ln TVL ' + (beta[3] < 0 ? '− ' : '+ ') + Math.abs(beta[3]).toFixed(2) + ' growth + ' + beta[4].toFixed(2) + ' category share' : '');
+      $('method-meta').textContent = 'Model ' + DATA.model_version + ': ln(mcap) = ' + M.size_intercept.toFixed(3) + ' + ' + M.size_slope.toFixed(3) + ' ln(TVL) ' + (M.size_quad < 0 ? '− ' : '+ ') + Math.abs(M.size_quad).toFixed(4) + ' ln(TVL)², × chains^' + M.chain_coef.toFixed(4) + ', on ' + M.size_n + ' live peers (R² ' + M.size_r2.toFixed(2) + '). Odds: logistic on ' + M.odds_n + ' dated peers (Brier ' + M.odds_brier.toFixed(3) + ', walk-forward ' + M.odds_brier_wf.toFixed(3) + ').';
     } else {
-      $('formula').textContent = 'implied value = launch value × launch odds (radar-3 fields not in this data file).';
-      $('method-meta').textContent = 'Model ' + DATA.model_version + ': no radar-3 fit in this data file; the board still ranks by implied value.';
+      $('formula').textContent = 'implied value = launch value × launch odds (radar-4 fields not in this data file).';
+      $('method-meta').textContent = 'Model ' + DATA.model_version + ': no radar-4 fit in this data file; the board still ranks by implied value.';
     }
     // accounting
     if (Array.isArray(DATA.accounting)) {
@@ -343,7 +350,7 @@
   }
   function renderEvidence() {
     var grid = $('ev-grid');
-    if (!R3) { grid.innerHTML = '<p class="ev-none">Out-of-sample evidence ships with the radar-3 model.</p>'; return; }
+    if (!R4) { grid.innerHTML = '<p class="ev-none">Out-of-sample evidence ships with the radar-4 model.</p>'; return; }
     function termTable(title, terms, isBrier) {
       var kept = terms.filter(function (t) { return t.kept; }).length;
       var body = terms.map(function (t) {
@@ -362,7 +369,8 @@
         return '<tr><td>' + (b.max_years === null || b.max_years === undefined ? b.min_years + ' or more' : b.min_years + ' to ' + b.max_years) + '</td><td class="num">' + b.peers + '</td><td class="num">' + Math.round(b.record_share * 100) + '%</td></tr>';
       }).join('') + '</tbody></table></div>';
     grid.innerHTML = termTable('Value if it launches · typical miss', M.terms_value || [], false) +
-      termTable('Token odds · Brier score', M.terms_odds || [], true) + range;
+      termTable('Token odds · Brier score', M.terms_odds || [], true) + range +
+      '<p class="ev-note">Control: the placebo row in the value table is the next protocol&rsquo;s 7-day growth in slug order — it carries no signal about this protocol, so it must fail, and it does. A term is kept only when it lowers the miss in both tests.</p>';
   }
 
   /* board rendering */
@@ -372,7 +380,7 @@
   }
   function oddsCell(r) {
     var o = oddsOf(r), pc = Math.round(o * 100);
-    if (!R3) return '<span class="na">n/a</span>';
+    if (!R4) return '<span class="na">n/a</span>';
     return '<span class="odds"><span class="obar"><i style="width:' + pc + '%"></i></span>' + pc + '%</span>';
   }
   function renderBoard() {
@@ -486,18 +494,33 @@
       return '<li>' + esc(s.text) + '<span class="cost"><b>Cost:</b> ' + esc(s.cost) + ' · <b>Time:</b> ' + esc(s.time) + '</span></li>';
     }).join('');
     var mathHtml, matchHtml;
-    if (R3) {
+    if (R4) {
       var rc = recompute(row);
       var match = Math.abs(rc.implied - row.implied_value_usd) <= Math.max(1, row.implied_value_usd * 0.001);
-      var b = bandFor(isFinite(row.age_years) ? row.age_years : (row.age_days || 0) / 365.25);
       var ceN = (M.category_effect_n || {})[row.category || ''];
       var p25 = row.implied_p25_usd, p75 = row.implied_p75_usd;
+      var beta = M.odds_beta || [];
+      var lt = Math.log(row.tvl_usd);
+      var oddsRows = '';
+      if (beta.length === 5 && isFinite(row.odds_logit)) {
+        var g = Math.min(120, Math.max(-60, isFinite(row.change_7d) ? row.change_7d : 0)) / 100;
+        var ageD = isFinite(row.age_days) ? row.age_days : 0;
+        oddsRows = mr('Log-odds <span class="m">' + beta[0].toFixed(2) + ' + ' + beta[1].toFixed(2) + '·ln(1+' + ageD + 'd) + ' + beta[2].toFixed(2) + '·ln TVL ' + (beta[3] < 0 ? '− ' : '+ ') + Math.abs(beta[3]).toFixed(2) + '·growth + ' + beta[4].toFixed(2) + '·category share</span>', row.odds_logit.toFixed(2)) +
+          mr('Category share <span class="m">' + esc(row.category || 'Other') + ' peers that record a token</span>', (isFinite(row.odds_cat_share) ? Math.round(row.odds_cat_share * 100) + '%' : 'n/a'));
+      } else if (isFinite(row.age_days)) {
+        var b = bandFor(isFinite(row.age_years) ? row.age_years : (row.age_days || 0) / 365.25);
+        oddsRows = mr('Launch odds <span class="m">' + (b ? (b.max_years == null ? b.min_years + 'y+' : b.min_years + '–' + b.max_years + 'y') + ' · ' + Math.round(b.record_share * 100) + '% of ' + b.peers + ' peers' : 'no band') + '</span>', Math.round(rc.odds * 100) + '%');
+      } else {
+        oddsRows = mr('Launch odds <span class="m">no listed date — base rate of ' + M.odds_n + ' dated peers</span>', Math.round(rc.odds * 100) + '%');
+      }
       mathHtml = '<div class="math">' +
         mr('TVL', fmtMoney(row.tvl_usd)) +
-        mr('Size curve <span class="m">exp(' + M.size_intercept.toFixed(2) + ' + ' + M.size_slope.toFixed(3) + ' · ln TVL)</span>', fmtMoney(rc.size)) +
-        mr('× Category effect <span class="m">' + esc(row.category || 'Other') + (isFinite(ceN) ? ', ' + ceN + ' live peer(s)' : ', no live peer — market 1.00x') + '</span>', rc.ce.toFixed(3) + 'x') +
+        mr('Size curve <span class="m">exp(' + M.size_intercept.toFixed(2) + ' + ' + M.size_slope.toFixed(3) + ' · ln TVL ' + (M.size_quad < 0 ? '− ' : '+ ') + Math.abs(M.size_quad).toFixed(3) + ' · ln² TVL)</span>', fmtMoney(rc.size)) +
+        mr('× Chain factor <span class="m">' + chainCountOf(row) + ' chain(s) · coef ' + M.chain_coef.toFixed(3) + '</span>', rc.cf.toFixed(3) + 'x') +
+        mr('× Category effect <span class="m">' + esc(row.category || 'Other') + (isFinite(ceN) ? ', ' + ceN + ' live peer(s)' : ', no live peer') + ' — tested, not kept</span>', rc.ce.toFixed(3) + 'x') +
         mr('= Launch value, if it launches', fmtMoney(rc.launch)) +
-        mr('× Launch odds <span class="m">' + (b ? (b.max_years == null ? b.min_years + 'y+' : b.min_years + '–' + b.max_years + 'y') + ' · ' + Math.round(b.record_share * 100) + '% of ' + b.peers + ' peers' : 'no band') + '</span>', Math.round(rc.odds * 100) + '%') +
+        oddsRows +
+        mr('× Launch odds', Math.round(rc.odds * 100) + '%') +
         mr('= Implied value', fmtMoney(row.implied_value_usd)) +
         mr('Alpha (implied / TVL)', (row.implied_value_usd / row.tvl_usd).toFixed(3) + 'x') +
         ((isFinite(p25) && isFinite(p75)) ? mr('Honest range P25–P75', fmtMoney(p25) + ' – ' + fmtMoney(p75)) : '') + '</div>';
@@ -505,11 +528,19 @@
         ? 'Recomputed from the snapshot figures: ' + fmtMoney(rc.implied) + ' — matches the board.'
         : 'Recomputed: ' + fmtMoney(rc.implied) + ' — differs from the board figure ' + fmtMoney(row.implied_value_usd) + '.') + '</span>';
     } else {
-      mathHtml = '<p class="comp-note">This data file predates radar-3; no fitted breakdown. Board implied value: <b>' + fmtMoney(row.implied_value_usd) + '</b> · Alpha (implied / TVL): ' + (row.implied_value_usd / row.tvl_usd).toFixed(3) + 'x.</p>';
+      mathHtml = '<p class="comp-note">This data file predates radar-4; no fitted breakdown. Board implied value: <b>' + fmtMoney(row.implied_value_usd) + '</b> · Alpha (implied / TVL): ' + (row.implied_value_usd / row.tvl_usd).toFixed(3) + 'x.</p>';
       matchHtml = '';
     }
-    var compNote = 'Category effect ' + esc(row.category || 'Other') + ': ' + catEffect(row).toFixed(3) + 'x — the multiple applied above' +
-      (comps.length ? ', from the live protocols in this category below.' : '. No live peer in this category; effect is 1.00x.');
+    var compNote = 'Category effect ' + esc(row.category || 'Other') + ': ' + catEffect(row).toFixed(3) + 'x — tested, not kept, so the multiple applied above is 1.00x' +
+      (comps.length ? ', from the live protocols in this category below.' : '. No live peer in this category.');
+    var nearest = live.slice().sort(function (a, b) {
+      return Math.abs(Math.log(a.tvl_usd) - Math.log(row.tvl_usd)) - Math.abs(Math.log(b.tvl_usd) - Math.log(row.tvl_usd));
+    }).slice(0, 5);
+    var nearRows = nearest.map(function (l) {
+      var ratio = (l.mcap_usd !== null && l.mcap_usd !== undefined && l.tvl_usd) ? l.mcap_usd / l.tvl_usd : null;
+      return '<tr><td>' + esc(l.name) + '</td><td class="num">' + fmtMoney(l.tvl_usd) + '</td>' +
+        '<td class="num">' + fmtMoney(l.mcap_usd) + '</td><td class="num">' + fmtX(ratio) + '</td></tr>';
+    }).join('');
     $('detail-body').innerHTML =
       '<div class="d-head"><div><p class="d-kicker">Rank ' + row.rank + ' of ' + rows.length +
       (isWatch(row) ? ' · Watchlist' : '') + '</p><h2 id="detail-title">' + esc(row.name) + '</h2>' +
@@ -518,7 +549,7 @@
       '<section class="d-sec" aria-label="Implied value breakdown"><h3>Implied value — the math</h3>' + mathHtml + matchHtml + '</section>' +
       '<p class="bear">' + esc(bearCase(row)) + '</p>' +
       '<section class="d-sec" aria-label="Key facts"><h3>Key facts</h3><dl class="facts">' +
-      [['TVL', fmtMoney(row.tvl_usd)], ['7-day change', fmtPct(row.change_7d)], ['Age, no token', fmtAge(row.age_days)], ['First listed', row.listed_at || 'unknown'], ['Token odds', R3 ? Math.round(oddsOf(row) * 100) + '%' : 'n/a']].map(function (f) {
+      [['TVL', fmtMoney(row.tvl_usd)], ['7-day change', fmtPct(row.change_7d)], ['Age, no token', fmtAge(row.age_days)], ['First listed', row.listed_at || 'unknown'], ['Token odds', R4 ? Math.round(oddsOf(row) * 100) + '%' : 'n/a']].map(function (f) {
         return '<div class="fact"><dt>' + f[0] + '</dt><dd>' + esc(f[1]) + '</dd></div>';
       }).join('') + '</dl></section>' +
       '<section class="d-sec" aria-label="Verdict"><h3>Verdict — net of fees</h3>' +
@@ -536,7 +567,10 @@
       (comps.length
         ? '<table class="comp"><thead><tr><th scope="col">Live protocol</th><th scope="col" class="num">TVL</th><th scope="col" class="num">Market cap</th><th scope="col" class="num">Mcap / TVL</th></tr></thead><tbody>' + compRows + '</tbody></table>' + '<p class="comp-note">' + compNote + '</p>'
         : '<p class="comp-note">' + compNote + '</p>') +
-      '</section>';
+      '</section>' +
+      '<section class="d-sec" aria-label="Nearest priced peers"><h3>Nearest priced peers</h3>' +
+      '<p class="comp-note">Live-token protocols closest to this TVL — the market&rsquo;s own prices at this size, whatever their category.</p>' +
+      '<table class="comp"><thead><tr><th scope="col">Live protocol</th><th scope="col" class="num">TVL</th><th scope="col" class="num">Market cap</th><th scope="col" class="num">Mcap / TVL</th></tr></thead><tbody>' + nearRows + '</tbody></table></section>';
     $('d-close').addEventListener('click', function () { if (dialog.close) dialog.close(); else dialog.removeAttribute('open'); });
     if (dialog.showModal) { if (!dialog.open) dialog.showModal(); }
     else dialog.setAttribute('open', '');
