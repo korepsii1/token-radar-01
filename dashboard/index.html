@@ -26,14 +26,32 @@
     <section class="hero" aria-labelledby="page-title">
       <div>
         <h1 id="page-title">Which pre-token protocol would be worth the most if it launched a token tomorrow?</h1>
-        <p class="lede">Token Radar scores every pre-token protocol by its implied launch value — TVL, scaled by what token-bearing protocols in the same category actually trade at — and ranks the strongest first. Live-token protocols are shown separately at their real market value, never mixed into the ranking.</p>
-      </div>
+        <p class="lede">Token Radar fits one model to the protocols that already trade, then prices every pre-token protocol the same way: a size curve on TVL, a category effect, and the odds that a peer its age ever records a token. Live tokens are shown separately at market value.</p>      </div>
       <dl class="stats" aria-label="Snapshot statistics">
-        <div class="stat"><dt>Protocols ranked</dt><dd id="stat-ranked">—</dd></div>
-        <div class="stat"><dt>Watchlist</dt><dd id="stat-watch">—</dd></div>
-        <div class="stat"><dt>TVL floor</dt><dd id="stat-floor">—</dd></div>
-        <div class="stat"><dt>Model</dt><dd id="stat-model">—</dd></div>
+        <div class="stat"><dt>Protocols ranked</dt><dd id="s-ranked">—</dd></div>
+        <div class="stat"><dt>Value miss, walk-forward</dt><dd id="s-miss">—</dd></div>
+        <div class="stat"><dt>Is the printed range honest?</dt><dd id="s-range">—</dd></div>
+        <div class="stat"><dt>Token odds, Brier</dt><dd id="s-brier">—</dd></div>
+        <div class="stat"><dt>Terms that survived</dt><dd id="s-terms">—</dd></div>
+        <div class="stat"><dt>Worth farming, this scenario</dt><dd id="s-farm">—</dd></div>
       </dl>
+    </section>
+
+    <p class="formula" id="formula">implied value = launch value × launch odds</p>
+
+    <section class="acct" aria-labelledby="acct-title">
+      <h2 id="acct-title">Protocol accounting</h2>
+      <p class="acct-note" id="acct-note"></p>
+      <div class="acct-bar" id="acct-bar" role="img" aria-label="Protocol accounting bar"></div>
+      <ul class="acct-legend" id="acct-legend"></ul>
+    </section>
+
+    <p class="verify" id="verify" role="status"></p>
+
+    <section class="evidence" aria-labelledby="ev-title">
+      <h2 id="ev-title">Out-of-sample evidence</h2>
+      <p class="ev-note">A term is kept only if it lowers the held-out miss in both tests: leave-one-out and walk-forward. The odds are the peers' own record, not a forecast.</p>
+      <div class="ev-grid" id="ev-grid"></div>
     </section>
 
     <section class="board" id="board" aria-labelledby="board-title" tabindex="-1">
@@ -47,15 +65,24 @@
       <div class="controls" id="controls">
         <div class="field grow">
           <label for="q">Search</label>
-          <input type="search" id="q" placeholder="Search name or slug…" autocomplete="off" aria-label="Search protocols by name or slug">
+          <input type="search" id="q" placeholder="Search name or slug…" autocomplete="off" >
         </div>
         <div class="field">
           <label for="cat">Category</label>
-          <select id="cat" aria-label="Filter by category"></select>
+          <select id="cat" ></select>
         </div>
         <div class="field">
           <label for="chain">Chain</label>
-          <select id="chain" aria-label="Filter by chain"></select>
+          <select id="chain" ></select>
+        </div>
+        <div class="field">
+          <label for="tier">Tier</label>
+          <select id="tier" >
+            <option value="all">All tiers</option>
+            <option value="watchlist">Watchlist</option>
+            <option value="early">Early</option>
+            <option value="offlist">Off-list</option>
+          </select>
         </div>
         <label class="toggle" for="watch">
           <input type="checkbox" id="watch">
@@ -63,34 +90,69 @@
         </label>
       </div>
 
+      <div class="controls econ" id="econ">
+        <div class="seg" role="group">
+          <button type="button" data-vf="all" aria-pressed="true">All</button>
+          <button type="button" data-vf="farm" aria-pressed="false">Farm</button>
+          <button type="button" data-vf="marginal" aria-pressed="false">Marginal</button>
+          <button type="button" data-vf="skip" aria-pressed="false">Skip</button>
+        </div>
+        <div class="seg" role="group" >
+          <button type="button" data-ticket="1000" aria-pressed="false">$1K</button>
+          <button type="button" data-ticket="5000" aria-pressed="true">$5K</button>
+          <button type="button" data-ticket="25000" aria-pressed="false">$25K</button>
+        </div>
+        <div class="seg" role="group" >
+          <button type="button" data-drop="0.035" aria-pressed="false">3.5%</button>
+          <button type="button" data-drop="0.07" aria-pressed="true">7%</button>
+          <button type="button" data-drop="0.14" aria-pressed="false">14%</button>
+        </div>
+        <label class="slider">Horizon <output id="hor-out">12 wk</output>
+          <input type="range" id="hor" min="4" max="26" step="1" value="12" aria-label="Horizon in weeks">
+        </label>
+        <div class="seg" role="group" >
+          <button type="button" data-tbill="0" aria-pressed="false">0%</button>
+          <button type="button" data-tbill="0.04" aria-pressed="true">4%</button>
+          <button type="button" data-tbill="0.08" aria-pressed="false">8%</button>
+        </div>
+        <button type="button" class="btn" id="csv">CSV</button>
+        <button type="button" class="btn" id="json">JSON</button>
+        <button type="button" class="btn" id="reset-econ">Reset</button>
+      </div>
+
       <p class="count" id="count" role="status" aria-live="polite"></p>
 
       <div class="table-wrap" id="table-wrap">
         <table id="board-table">
-          <caption>Pre-token protocols, strongest implied value first. Select a row for the value breakdown and farm plan.</caption>
+          <caption>Pre-token protocols, strongest implied value first. Select a row for the breakdown and farm plan. Verdicts are net of gas and forgone T-bill at the settings above.</caption>
           <thead>
             <tr>
               <th scope="col"><button type="button" data-sort="rank" aria-label="Sort by rank">Rank</button></th>
               <th scope="col"><button type="button" data-sort="name" aria-label="Sort by protocol name">Protocol</button></th>
-              <th scope="col"><button type="button" data-sort="category" aria-label="Sort by category">Category</button></th>
-              <th scope="col"><button type="button" data-sort="chains" aria-label="Sort by chain count">Chains</button></th>
               <th scope="col" class="num"><button type="button" data-sort="tvl" aria-label="Sort by TVL">TVL</button></th>
               <th scope="col" class="num"><button type="button" data-sort="change" aria-label="Sort by 7-day change">7d</button></th>
-              <th scope="col" class="num"><button type="button" data-sort="implied" aria-label="Sort by implied value">Implied value</button></th>
+              <th scope="col" class="num"><button type="button" data-sort="age" aria-label="Sort by no-token age">No-token age</button></th>
+              <th scope="col" class="num"><button type="button" data-sort="odds" aria-label="Sort by token odds">Token odds</button></th>
+              <th scope="col" class="num"><button type="button" data-sort="launch" aria-label="Sort by launch value">If it launches</button></th>
+              <th scope="col" class="num"><button type="button" data-sort="implied" aria-label="Sort by implied value">Implied · P25–P75</button></th>
+              <th scope="col" class="num"><button type="button" data-sort="alpha">Alpha</button></th>
+              <th scope="col" class="num"><button type="button" data-sort="net" aria-label="Sort by net value">Verdict · net</button></th>
+              <th scope="col" class="num"><button type="button" data-sort="nph" aria-label="Sort by net per hour">Net / hour</button></th>
+              <th scope="col">Farm plan</th>
             </tr>
           </thead>
           <tbody id="tbody"></tbody>
         </table>
         <div class="empty" id="empty" hidden>
           <h3>No protocols match these filters</h3>
-          <p>Clear the search or widen the category and chain filters to see the board again.</p>
+          <p>Clear the search or widen the filters to see the board again.</p>
           <button type="button" id="clear-filters">Clear filters</button>
         </div>
       </div>
 
       <div class="table-wrap" id="live-wrap" hidden>
         <table id="live-table">
-          <caption>Live-token protocols at their market value. These already trade, so their market cap is a fact, not a model — they are set aside from the pre-token ranking.</caption>
+          <caption>Live-token protocols at market value, set aside from the ranking.</caption>
           <thead>
             <tr>
               <th scope="col">Protocol</th>
@@ -109,13 +171,15 @@
 
     <section class="method" aria-labelledby="method-title">
       <h2 id="method-title">How the ranking works</h2>
-      <p class="formula">implied value = TVL &times; category multiple &times; growth factor &times; maturity factor &times; breadth factor</p>
-      <p>The <strong>category multiple</strong> is the median market-cap / TVL ratio of token-bearing protocols in the same category, computed from this snapshot — but only from comparables of meaningful size (TVL at or above the $50M floor), each ratio winsorized, then shrunk toward the market-wide median so a thin category cannot be priced by one or two noisy neighbours. A lending protocol is priced like lending protocols, not like DEXs. The <strong>growth factor</strong> rewards or penalises 7-day TVL change, the <strong>maturity factor</strong> rewards protocols that have run longer with no token, and the <strong>breadth factor</strong> rewards being live on more chains. The board ranks pre-token protocols whose TVL is a meaningful proxy for a token launch; custodial categories — bridges, liquid staking and staking pools, centralised exchanges — are left out of the early rows, because their TVL is assets held for users rather than value the protocol captures, and a wrapped or staked asset already is a token that trades. The watchlist is always ranked in full. Live-token protocols are listed separately at their market cap. This is an estimate, not a price and not investment advice.</p>
+      <p><strong>Launch value.</strong> One size curve is fitted to the protocols that already trade: log market cap on log TVL. Each category gets its own effect — the average log residual of its live peers — so lending is priced like lending, not like DEXs. No live peer: 1.00x.</p>
+      <p><strong>Token odds.</strong> For every age band, the odds are the share of snapshot peers in that band that went on to record a token. Older peers record more often, so the odds rise with age — a base rate, not a prediction.</p>
+      <p><strong>Range.</strong> The printed P25–P75 range comes from the model's residuals: half of the live peers' real caps fall inside a range that wide, four fifths inside P10–P90.</p>
+      <p><strong>Verdict.</strong> Your slice of a drop is the implied value times the drop share times your ticket over TVL. Gas (setup + weekly + claim) and the T-bill return you give up on the ticket are costs; net is slice minus costs, and net per hour divides by the time the plan takes. Net of $25 or more is FARM, $0 or more is MARGINAL, anything less is SKIP. Change the ticket, drop share, horizon or T-bill above and every verdict recomputes. An estimate, not a price and not investment advice.</p>
       <p class="method-meta" id="method-meta"></p>
     </section>
 
     <footer class="foot">
-      <p>Snapshot data: <span id="foot-source">—</span>. Implied values are model estimates from TVL and category multiples, not prices. Farm plans describe on-chain actions; check each protocol's own points or rewards page before acting, and never pay to claim.</p>
+      <p>Snapshot data: <span id="foot-source">—</span>. Implied values are model estimates, not prices. Farm plans describe on-chain actions; check each protocol's own points page before acting, and never pay to claim.</p>
     </footer>
   </div>
 </main>
