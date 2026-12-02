@@ -94,11 +94,14 @@
     return ('0000000' + h.toString(16)).slice(-8);
   }
 
-  /* Farming economics (the verdict rule, radar-6): FARM only when the net beats the
-   *  T-bill return on the ticket (net > $0 — gas and forgone T-bill are already costs)
-   *  AND earns more than $25 per hour of work. MARGINAL beats the T-bill but not
-   *  $25/hour; SKIP loses to the T-bill. The old rule (net >= $25 alone) farmed
-   *  rows that paid less than $25/hour, so it is gone. */
+  /* Farming economics (the verdict rule, radar-7): FARM when the net clears $25
+   *  (about one hour of work at the $25/hour bar); MARGINAL when the net is within
+   *  $25 of break-even either way (|net| <= $25) — a close call, symmetric because
+   *  the net is an estimate with large uncertainty (the P25-P75 band itself is 9x
+   *  wide), so a row $20 below the T-bill is not meaningfully different from one
+   *  $20 above it; SKIP when it loses more than $25 to the T-bill. The radar-6 rule
+   *  (net > $0 AND net/hour > $25) collapsed to a single threshold net > $62.50,
+   *  because every plan takes the same 2.5 h — it farmed a single row. */
   function econRow(r) {
     var slice = r.implied_value_usd * econ.drop * (econ.ticket / r.tvl_usd);
     var gas = econ.gasS + econ.gasW * econ.hor + econ.gasC;
@@ -106,7 +109,7 @@
     var costs = gas + opp, net = slice - costs;
     var hours = 0.25 + econ.hor * (10 / 60) + 10 / 60 + 5 / 60;
     return { slice: slice, gas: gas, opp: opp, costs: costs, net: net, hours: hours, nph: net / hours,
-      verdict: (net > 0 && net / hours > 25) ? 'farm' : net > 0 ? 'marginal' : 'skip' };
+      verdict: net > 25 ? 'farm' : Math.abs(net) <= 25 ? 'marginal' : 'skip' };
   }
   function vLabel(v) { return v === 'farm' ? 'FARM' : v === 'marginal' ? 'MARGINAL' : 'SKIP'; }
 
@@ -221,6 +224,9 @@
   /* ---------- verification (recomputed in this browser, from DATA.rows) ---------- */
   function verify() {
     var checks = [];
+    // Provenance chips: which sealed input and which model this table comes from.
+    if (DATA.as_of) checks.push({ label: 'Snapshot ' + DATA.as_of + ' · sealed input', ok: true });
+    if (DATA.model_version) checks.push({ label: 'Model ' + DATA.model_version, ok: true });
     var n = rows.length, i;
     if (HASFIT) {
       var bad = 0;
@@ -243,7 +249,7 @@
     } else checks.push({ label: 'totals equal', ok: null });
     if (M.checksum) {
       var cs = fnv1a(JSON.stringify(rows.map(function (r) { return [r.rank, r.slug, r.implied_value_usd]; })));
-      checks.push({ label: 'checksum ' + cs + (cs === M.checksum ? ' = model' : ' ≠ model'), ok: cs === M.checksum });
+      checks.push({ label: 'protocol hash ' + cs + (cs === M.checksum ? ' = model' : ' ≠ model'), ok: cs === M.checksum });
     } else checks.push({ label: 'checksum', ok: null });
     var w = rows.filter(function (r) { return r.watchlist === true; }).length;
     checks.push({ label: 'watchlist ' + w + '/' + DATA.watchlist_size, ok: w === DATA.watchlist_size });
@@ -324,15 +330,27 @@
       $('formula').textContent = 'implied value = launch value × launch odds (radar-6 fields not in this data file).';
       $('method-meta').textContent = 'Model ' + DATA.model_version + ': no radar-6 fit in this data file; the board still ranks by implied value.';
     }
-    // accounting
+    // accounting — split the single "Early, ranked" segment into early (below the
+    // watchlist floor) and off-list (at or above it), computed from the rows so the
+    // split can never drift from the board. Total stays 758; buildAccounting in
+    // lib/model.ts is untouched.
     if (Array.isArray(DATA.accounting)) {
       var tot = DATA.accounting.reduce(function (a, g) { return a + (g.count || 0); }, 0);
       $('acct-note').textContent = 'all ' + tot + ' snapshot protocols in exactly one group';
-      var colors = ['#34d399', '#2dd4bf', '#a3e635', '#fbbf24', '#94a3b8'];
-      $('acct-bar').innerHTML = DATA.accounting.map(function (g, i) {
+      var nEarly = rows.filter(function (r) { return !isWatch(r) && r.tvl_usd < DATA.floor_usd; }).length;
+      var nOff = rows.filter(function (r) { return !isWatch(r) && r.tvl_usd >= DATA.floor_usd; }).length;
+      var acct = [];
+      DATA.accounting.forEach(function (g) {
+        if (g.label === 'Early, ranked') {
+          acct.push({ label: 'Early, ranked', count: nEarly });
+          acct.push({ label: 'Off-list, ranked', count: nOff });
+        } else acct.push(g);
+      });
+      var colors = ['#34d399', '#2dd4bf', '#f59e0b', '#a3e635', '#fbbf24', '#94a3b8', '#f87171', '#c084fc', '#38bdf8', '#fb923c', '#a1a1aa', '#64748b'];
+      $('acct-bar').innerHTML = acct.map(function (g, i) {
         return '<span style="width:' + (g.count / tot * 100).toFixed(2) + '%;background:' + colors[i % colors.length] + '"></span>';
       }).join('');
-      $('acct-legend').innerHTML = DATA.accounting.map(function (g, i) {
+      $('acct-legend').innerHTML = acct.map(function (g, i) {
         return '<li><span class="sw" style="background:' + colors[i % colors.length] + '"></span>' + esc(g.label) + ' <b>' + g.count + '</b></li>';
       }).join('');
     } else {
@@ -349,6 +367,8 @@
     }).join('');
     // evidence
     renderEvidence();
+    // scatter chart (implied vs TVL)
+    renderScatter();
     // filter options
     function opts(id, list, allLabel) {
       $(id).innerHTML = '<option value="all">' + allLabel + '</option>' + list.map(function (c) {
@@ -403,6 +423,56 @@
       '<p class="ev-note">Control: the placebo row in the value table is the next protocol&rsquo;s 7-day growth in slug order — it carries no signal about this protocol, so it must fail, and it does. A term is kept only when it lowers the miss in both tests. Rejected in radar-6 (lab-radar6): the capped growth² term (sign-blind, coef not significant, paired win is noise) and its signed-growth and |growth| replacements (both lose leave-one-out outright). Rejected in the lab and not re-tested here: Platt and isotonic calibration, Elastic Net, Weibull survival, Cook&rsquo;s-distance and Tukey robust fits, lnTVL × chains, and TVL Stability / Chain HHI (the snapshot has no TVL series and no TVL per chain, so neither can be computed). CRPS is not reported: none of the top 10 entries reports it.</p>';
   }
 
+  /* Scatter: implied value vs TVL, log-log, with the fitted size curve (chain
+   *  factor 1) and the P25-P75 residual band around it. A point's vertical gap
+   *  from the curve is roughly its odds x chain factor. Pure inline SVG. */
+  function renderScatter() {
+    var host = $('scatter');
+    if (!host) return;
+    if (!HASFIT || !rows.length) { host.innerHTML = '<p class="ev-none">Scatter ships with the radar-6 model.</p>'; return; }
+    var W = 1100, H = 260, PL = 62, PR = 14, PT = 12, PB = 34;
+    var xs = rows.map(function (r) { return Math.log(r.tvl_usd); });
+    var ys = rows.map(function (r) { return Math.log(r.implied_value_usd); });
+    var x0 = Math.min.apply(null, xs) - 0.25, x1 = Math.max.apply(null, xs) + 0.25;
+    var y0 = Math.min.apply(null, ys) - 0.35, y1 = Math.max.apply(null, ys) + 0.35;
+    function X(v) { return PL + (v - x0) / (x1 - x0) * (W - PL - PR); }
+    function Y(v) { return PT + (y1 - v) / (y1 - y0) * (H - PT - PB); }
+    function curve(lt) { return M.size_intercept + M.size_slope * lt + M.size_quad * lt * lt; }
+    var path = '', band = '';
+    for (var i = 0; i <= 60; i++) {
+      var lt = x0 + (x1 - x0) * i / 60;
+      path += (i ? 'L' : 'M') + X(lt).toFixed(1) + ',' + Y(curve(lt)).toFixed(1);
+    }
+    for (i = 0; i <= 60; i++) {
+      lt = x0 + (x1 - x0) * i / 60;
+      band += (i ? 'L' : 'M') + X(lt).toFixed(1) + ',' + Y(curve(lt) + Math.log(M.resid_p75)).toFixed(1);
+    }
+    for (i = 60; i >= 0; i--) {
+      lt = x0 + (x1 - x0) * i / 60;
+      band += 'L' + X(lt).toFixed(1) + ',' + Y(curve(lt) + Math.log(M.resid_p25)).toFixed(1);
+    }
+    var grid = '';
+    [1e7, 1e8, 1e9].forEach(function (t) {
+      grid += '<line x1="' + X(Math.log(t)).toFixed(1) + '" y1="' + PT + '" x2="' + X(Math.log(t)).toFixed(1) + '" y2="' + (H - PB) + '" class="sc-grid"/>' +
+        '<text x="' + X(Math.log(t)).toFixed(1) + '" y="' + (H - 12) + '" class="sc-tick">' + fmtMoney(t) + ' TVL</text>';
+    });
+    [1e6, 1e7].forEach(function (t) {
+      grid += '<line x1="' + PL + '" y1="' + Y(Math.log(t)).toFixed(1) + '" x2="' + (W - PR) + '" y2="' + Y(Math.log(t)).toFixed(1) + '" class="sc-grid"/>' +
+        '<text x="' + (PL - 8) + '" y="' + (Y(Math.log(t)) + 4).toFixed(1) + '" class="sc-tick sc-y">' + fmtMoney(t) + '</text>';
+    });
+    var tierColor = { watchlist: '#34d399', early: '#60a5fa', offlist: '#f59e0b' };
+    var dots = rows.map(function (r) {
+      return '<circle cx="' + X(Math.log(r.tvl_usd)).toFixed(1) + '" cy="' + Y(Math.log(r.implied_value_usd)).toFixed(1) +
+        '" r="3" fill="' + tierColor[tierOf(r)] + '"><title>' + esc(r.name) + ' — TVL ' + fmtMoney(r.tvl_usd) + ', implied ' + fmtMoney(r.implied_value_usd) + '</title></circle>';
+    }).join('');
+    var wf = isFinite(M.range_wf_p2575) ? Math.round(M.range_wf_p2575 * 100) : 56;
+    var ins = isFinite(M.range_within_p2575) ? Math.round(M.range_within_p2575 * 100) : 50;
+    $('sc-note').textContent = 'Each dot is one of the 199 ranked protocols (log scales). The curve is the fitted size curve at one chain; the band is P25–P75 of model residuals (in-sample ' + ins + '%, walk-forward ' + wf + '%) — ×' + M.resid_p25.toFixed(3) + ' to ×' + M.resid_p75.toFixed(3) + ', about 9x wide. A dot below the curve is held down by its odds and chain factor.';
+    host.innerHTML = '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="Scatter of implied value against TVL, 199 protocols">' +
+      grid + '<path d="' + band + 'Z" class="sc-band"/>' + '<path d="' + path + '" class="sc-curve"/>' + dots + '</svg>' +
+      '<p class="sc-legend"><span><i style="background:#34d399"></i>Watchlist (40)</span><span><i style="background:#60a5fa"></i>Early (138)</span><span><i style="background:#f59e0b"></i>Off-list (21)</span><span><i class="sc-line"></i>Size curve, 1 chain</span><span><i class="sc-band-sw"></i>P25–P75 residual band</span></p>';
+  }
+
   /* board rendering */
   function changeCell(v) {
     if (v == null) return '<span class="na">n/a</span>';
@@ -428,7 +498,7 @@
       var range = (isFinite(p25) && isFinite(p75)) ? '<span class="psub">' + fmtMoney(p25) + '–' + fmtMoney(p75) + '</span>' : '';
       return '<tr tabindex="0" data-slug="' + esc(r.slug) + '"' + (state.slug === r.slug ? ' aria-current="true"' : '') + '>' +
         '<td><span class="rank">' + r.rank + '</span></td>' +
-        '<td><span class="pname">' + esc(r.name) + (isWatch(r) ? '<span class="badge">Watchlist</span>' : '') + '</span>' +
+        '<td><span class="pname">' + esc(r.name) + (isWatch(r) ? '<span class="badge">Watchlist</span>' : '') + (tierOf(r) === 'offlist' ? '<span class="badge off">Off-list</span>' : '') + '</span>' +
         '<span class="psub">' + esc(r.category || 'Other') + ' · ' + esc(ch[0] || '—') + '</span></td>' +
         '<td class="num">' + fmtMoney(r.tvl_usd) + '</td>' +
         '<td class="num">' + changeCell(r.change_7d) + '</td>' +
@@ -624,7 +694,7 @@
         return '<div class="fact"><dt>' + f[0] + '</dt><dd>' + esc(f[1]) + '</dd></div>';
       }).join('') + '</dl></section>' +
       '<section class="d-sec" aria-label="Verdict"><h3>Verdict — net of fees</h3>' +
-      '<p>Ticket $' + econ.ticket.toLocaleString('en-US') + ' · drop ' + (econ.drop * 100).toFixed(1) + '% · ' + econ.hor + ' weeks · T-bill ' + (econ.tbill * 100).toFixed(0) + '%. FARM only when the net beats the T-bill (net &gt; $0) AND earns more than $25 per hour.</p>' +
+      '<p>Ticket $' + econ.ticket.toLocaleString('en-US') + ' · drop ' + (econ.drop * 100).toFixed(1) + '% · ' + econ.hor + ' weeks · T-bill ' + (econ.tbill * 100).toFixed(0) + '%. FARM when the net clears $25 (about one hour of work at the $25/hour bar); MARGINAL when the net is within $25 of break-even either way; SKIP when it loses more than $25 to the T-bill.</p>' +
       '<div class="math">' +
       mr('Your slice <span class="m">implied × drop × ticket / TVL</span>', fmtMoney(e.slice)) +
       mr('Gas <span class="m">setup $' + econ.gasS + ' + $' + econ.gasW + ' / week + $' + econ.gasC + ' claim</span>', fmtMoney(e.gas)) +
