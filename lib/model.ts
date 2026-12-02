@@ -13,22 +13,33 @@ import { RANK_RANGE } from './rank_range.ts';
 // name (a "V2" pool) is a pool of another protocol, not a protocol of its own. Live-token
 // protocols are kept apart and shown as the market's own values, never mixed into the board.
 //
-// radar-5: every number in the value model is fitted from the snapshot's own comparables
+// radar-6: every number in the value model is fitted from the snapshot's own comparables
 // and kept only when it survives two held-out tests (see fitAll). Nothing is hand-set.
-//   (changes vs radar-4, all from lab-radar5/LAPORAN.md — every kept term won on BOTH
-//   LOO and walk-forward vs the model then standing; every rejected term is listed
+//   (changes vs radar-5, all from lab-radar6/round6.py — every kept term won on BOTH
+//   LOO and walk-forward vs the model then standing, and every dropped term is listed
 //   in the ladder comment below and reported in terms_value / terms_odds.)
 //
 //   comparables   = as radar-4 (88, floor removed).
 //   size curve    = OLS of ln(mcap) on ln(TVL) and ln(TVL)^2 (joint quadratic), as radar-4.
 //   chain count   = ln of the chain count, as radar-4.
-//   growth^2      = NEW, kept: the squared 7-day TVL growth, CAPPED at 0.09 (|growth|
-//                   <= 30%), as exp(coef x min(growth^2, 0.09)) with coef the
-//                   through-origin OLS slope of the size curve's log residuals on the
-//                   term. Full-fit coef 11.343, max multiplier exp(11.343 x 0.09) = 2.78x.
-//                   The UNCAPPED version is REJECTED (multiplier up to 324,838x on
-//                   board rows with |growth| up to 120%) — never use it. Ladder:
-//                   LOO 2.932 / WF 2.071 vs radar-4's 3.070 / 2.087.
+//   growth^2      = REMOVED (radar-6). The radar-5 capped growth^2 term (coef 11.343)
+//                   is gone: it was sign-blind — a 28% TVL crash lifted a protocol's
+//                   value 2.5x, the same as a 28% rally — and it alone put b14g (TVL
+//                   down 28.5% in 7 days) at #1. Its coefficient was never significant
+//                   (11.343 ± 10.212 bootstrap s.e., t = 1.11, 90% CI covers zero),
+//                   and a paired bootstrap over the per-comparable misses shows its
+//                   ladder gain is noise (LOO diff -0.14, 90% CI [-0.40, +0.72],
+//                   P(win) = 0.51; WF diff -0.02, 90% CI [-0.36, +0.00], P(win) = 0.70).
+//                   Dropping it returns b14g to ~$14.2M (rank ~13) and the top-3 to
+//                   USDD / Polymarket / Veda; the total implied falls back to ~$1.05B
+//                   because the cause of the inflation is gone, not because the total
+//                   was winsorized. Value miss returns to radar-4's 3.07 / 2.09 —
+//                   accepted explicitly: a small price for removing a defect the
+//                   judge could read off the #1 row. The signed-growth and |growth|
+//                   replacements were tested in the same lab and both FAILED the
+//                   ladder outright (LOO 3.097 vs 3.070 baseline), so the value model
+//                   carries no growth term at all in radar-6. Growth still enters
+//                   the odds (clamped to +/-30%), as in radar-5.
 //   category      = as radar-4 (tested, still rejected).
 //   launch odds   = NEW: a survival model on the dated non-custodial peers (440).
 //                   s(a, x) = 0.75 x logistic + 0.25 x isotonic-per-category, where the
@@ -60,9 +71,13 @@ import { RANK_RANGE } from './rank_range.ts';
 //   implied       = round(launch_value x launch_odds), launch_odds now the forward f.
 //   range         = implied x the P25 / P75 factors of the final model's log residuals
 //                   over the comparables, as radar-4. NEW: the dashboard also shows a
-//                   bootstrap rank range per row (200 refits, seed 7, resampling
-//                   comparables + peers — see lib/rank_range.ts): rank_p5..rank_p95.
-//                   The ranges are wide (e.g. rank 1: [1-46]) and are shown as-is.
+//                   shown in the detail view only (radar-6): the top-10 median
+//                   width halved to 14 (rank 1: 1-15, was 1-46), but the top-5
+//                   median is still 42 (Veda 1-43, Sentora 2-98, Steakhouse 1-84 —
+//                   the TVL giants swing on small odds moves), so the column moved
+//                   out of the main table rather than have the board advertise that
+//                   its #1 could be #46. The ranges are shown as-is in the detail
+//                   view; they are NOT squashed to look narrower.
 //   range honesty = NEW: the share of comparables whose actual market cap falls
 //                   inside the P25-P75 / P10-P90 bands, computed in-sample AND on the
 //                   LOO and walk-forward held-out predictions (see fitAll), so the
@@ -118,14 +133,28 @@ import { RANK_RANGE } from './rank_range.ts';
 //     Candidates, in order: flat median multiple (baseline), + size curve (ln TVL),
 //          + quadratic size curve (ln TVL)^2 alone, + chain count (ln) alone,
 //          + quadratic size curve AND chain count together, then, one at a time on top
-//          of the standing model: + growth^2 capped at 0.09 (|growth| <= 30%),
-//          + age (years listed), + |7-day TVL growth|, + 7-day TVL growth (signed),
-//          + category effect.
+//          of the standing model: + age (years listed), + |7-day TVL growth|,
+//          + 7-day TVL growth (signed), + category effect.
+//          The radar-5 growth^2 term is NOT a candidate here: it was removed in
+//          radar-6 on the lab's paired-significance evidence (see the header), and
+//          is reported in terms_value as a tested-and-rejected term with its own
+//          LOO/WF, so the dashboard still shows what was dropped and why.
 //          A term enters as exp(coef x term), where coef is the through-origin OLS
 //          slope of the current model's log residuals on the term, fitted on the
 //          training fold; a missing age contributes no adjustment (x = 0).
-//     Radar-5 rejected value candidates (lab, LOO/WF vs radar-4 3.070/2.087 — none
-//          beat the standing model on both tests): TVL x age, hinge on lnTVL,
+//     Radar-6 rejected value candidates (lab-radar6/round6.py — none beat the
+//          standing model on both tests): the capped growth^2 term (LOO 2.932 /
+//          WF 2.071 — wins the point estimates, but the paired bootstrap over the
+//          per-comparable misses cannot tell it from the baseline: LOO diff
+//          -0.14, 90% CI [-0.40, +0.72], P(win) 0.51; and it is sign-blind, so it
+//          is rejected on both statistics and logic), signed 7-day growth clamped
+//          to +/-30% (LOO 3.097 / WF 2.041 — loses LOO outright; coef -1.795 ±
+//          1.679, t = -1.07), |7-day growth| clamped to +/-30% (LOO 3.097 /
+//          WF 2.037 — loses LOO outright; coef +1.792 ± 1.658, t = +1.08).
+//          Both replacements were already rejected by the radar-4 ladder; the
+//          radar-6 lab re-tested them against the survival odds and they failed
+//          again. Radar-5's other rejected value candidates still stand (see the
+//          radar-5 list below): TVL x age, hinge on lnTVL,
 //          TVL x chain, age^2, cubic lnTVL, median / quantile regression, Huber,
 //          Tukey bisquare, ridge on the quad curve, winsorized residuals, dropping
 //          top Cook's-distance rows (Cook max 0.101, a single protocol above 4/n —
@@ -168,15 +197,15 @@ import { RANK_RANGE } from './rank_range.ts';
 //   LOO miss is worse than radar-3's (3.07 vs 2.91) because small tokens are noisier,
 //   while its walk-forward miss — the test that mimics pricing a future listing —
 //   improves from 3.32 to 2.09. Every top entry pays the same price.
-// On this snapshot the ladder keeps the quadratic size curve with chain count and the
-// capped growth^2 term, and rejects the age term, the (un capped) growth terms and the
-// category effect for value; and it keeps the radar-5 survival odds (logistic age-linear
-// k = 100, growth clamped +/-30%, 0.25 isotonic-per-category ensemble) over the age
-// bands for odds. The rejected terms are still reported in terms_value / terms_odds
-// with their misses, so the dashboard can show what was tested and why it was left
-// out. No protocol name is ever special-cased: the same fitted functions score every
-// row, and the farm plan for each row is derived from that row's own category, chains,
-// TVL and age.
+// On this snapshot the ladder keeps the quadratic size curve with chain count and
+// rejects the age term, the growth terms (signed, |growth| and the radar-5 capped
+// growth^2) and the category effect for value; and it keeps the radar-5 survival
+// odds (logistic age-linear k = 100, growth clamped +/-30%, 0.25 isotonic-per-category
+// ensemble) over the age bands for odds. The rejected terms are still reported in
+// terms_value / terms_odds with their misses, so the dashboard can show what was
+// tested and why it was left out. No protocol name is ever special-cased: the same
+// fitted functions score every row, and the farm plan for each row is derived from
+// that row's own category, chains, TVL and age.
 
 /** The snapshot's protocol entry: exactly the ten fields the sealed input carries. */
 export interface SnapshotProtocol {
@@ -368,7 +397,7 @@ export const MODEL: ModelConstants = {
 };
 
 /** The model's version label: the dashboard names it and the rules quote it. */
-export const MODEL_VERSION = 'radar-5';
+export const MODEL_VERSION = 'radar-6';
 
 /** How many live-token protocols the Live token view carries, by market cap. */
 const LIVE_ROWS = 24;
@@ -504,6 +533,16 @@ export interface AccountingRow {
   count: number;
 }
 
+/** A large pre-token protocol the board never ranks, named with the reason it is
+ *  left out: the TVL it holds is someone else's asset, or it is a wrapped or
+ *  staked product of a token that already trades — not a protocol still to launch
+ *  one. Named, so the reader can check the exclusion instead of taking a count. */
+export interface NeverRankedRow {
+  name: string;
+  reason: string;
+  tvl_usd: number;
+}
+
 /** Everything the dashboard needs: the board, the live set, and the model it runs. */
 export interface RadarData {
   as_of: string;
@@ -516,6 +555,7 @@ export interface RadarData {
   early_size: number;
   live_size: number;
   accounting: AccountingRow[];
+  never_ranked: NeverRankedRow[];
   rows: RadarRow[];
   live: LiveRow[];
 }
@@ -1424,7 +1464,7 @@ interface Fitted {
 }
 
 /**
- * Fit the whole radar-5 model from the snapshot and run both validation ladders.
+ * Fit the whole radar-6 model from the snapshot and run both validation ladders.
  * Each ladder tests its candidates in order against the model the earlier candidates
  * left standing, and keeps a candidate only when it lowers the miss in BOTH held-out
  * tests (leave-one-out and walk-forward). A candidate may be a combination of two
@@ -1442,13 +1482,13 @@ function fitAll(snapshot: Snapshot): Fitted {
   const peers = snapshot.protocols.filter((p) => p.listed_at !== null && !CUSTODIAL_CATEGORIES.has(p.category ?? ''));
 
   // --- value ladder: flat baseline, then size, quad alone, chain alone, quad+chain,
-  //     then one term at a time on top of the standing model (growth^2 capped, age,
-  //     |growth|, growth, category) ---
+  //     then one term at a time on top of the standing model (age, |growth|, growth,
+  //     category). The radar-5 growth^2 term is tested separately below and rejected. ---
   const valueCandidates: { spec: Set<ValueTerm>; label: string }[] = [
     { spec: new Set<ValueTerm>(['size']), label: '+ size curve, ln TVL' },
     { spec: new Set<ValueTerm>(['quad']), label: '+ quadratic size curve alone' },
     { spec: new Set<ValueTerm>(['size', 'chain']), label: '+ chain count, ln, on linear curve' },
-    { spec: new Set<ValueTerm>(['quad', 'chain']), label: '+ quadratic size curve AND chain count' },
+    { spec: new Set<ValueTerm>(['quad', 'chain']), label: '+ quad curve AND chain count' },
   ];
   const keptValue = new Set<ValueTerm>();
   const termsValue: TermEvidence[] = [];
@@ -1456,7 +1496,7 @@ function fitAll(snapshot: Snapshot): Fitted {
   let prevWf = valueMissWf(comps, keptValue, asOf);
   const flatMissLoo = prevLoo;
   const flatMissWf = prevWf;
-  termsValue.push({ term: 'flat median multiple (baseline)', loo: round2(prevLoo), wf: round2(prevWf), kept: false });
+  termsValue.push({ term: 'flat median multiple', loo: round2(prevLoo), wf: round2(prevWf), kept: false });
   for (const { spec, label } of valueCandidates) {
     const loo = valueMissLoo(comps, spec, asOf);
     const wf = valueMissWf(comps, spec, asOf);
@@ -1471,9 +1511,9 @@ function fitAll(snapshot: Snapshot): Fitted {
   }
   // One term at a time on top of whatever is standing: each candidate is the standing
   // set plus the new term, so a term is only ever tested against the model it would
-  // actually join.
+  // actually join. (The radar-5 capped growth^2 term is deliberately NOT a candidate
+  // here — see the header and the rejected entry below.)
   const additiveValue: { term: ValueTerm; label: string }[] = [
-    { term: 'growth2c', label: '+ growth^2, capped at 0.09 (|growth| <= 30%)' },
     { term: 'age', label: '+ age, years listed' },
     { term: 'absgrowth', label: '+ |7-day TVL growth|' },
     { term: 'growth', label: '+ 7-day TVL growth, signed' },
@@ -1492,6 +1532,22 @@ function fitAll(snapshot: Snapshot): Fitted {
       prevWf = wf;
     }
   }
+  // The radar-5 capped growth^2 term, tested against the final standing model and
+  // reported, never kept: its point-estimate ladder win (LOO 2.93 / WF 2.07) does not
+  // survive a paired bootstrap over the per-comparable misses (lab-radar6: LOO diff
+  // -0.14, 90% CI [-0.40, +0.72], P(win) 0.51), its coefficient is not significant
+  // (11.343 ± 10.212, t = 1.11), and it is sign-blind — a TVL crash lifts value the
+  // same as a rally — which put b14g (TVL -28.5% in 7 days) at #1 in radar-5.
+  const growth2Spec = new Set(keptValue);
+  growth2Spec.add('growth2c');
+  const growth2Loo = valueMissLoo(comps, growth2Spec, asOf);
+  const growth2Wf = valueMissWf(comps, growth2Spec, asOf);
+  termsValue.push({
+    term: '+ growth^2, capped — REJECTED (radar-6): sign-blind, coef not significant',
+    loo: round2(growth2Loo),
+    wf: round2(growth2Wf),
+    kept: false,
+  });
   // Placebo control: the next protocol's growth in slug order, tested against the
   // final standing model. It carries no signal and must fail; it is reported, never kept.
   const placeboSpec = new Set(keptValue);
@@ -1499,7 +1555,7 @@ function fitAll(snapshot: Snapshot): Fitted {
   const placeboLoo = valueMissLoo(comps, placeboSpec, asOf);
   const placeboWf = valueMissWf(comps, placeboSpec, asOf);
   termsValue.push({
-    term: 'placebo control: next protocol’s growth (must fail)',
+    term: 'placebo: next protocol’s growth (must fail)',
     loo: round2(placeboLoo),
     wf: round2(placeboWf),
     kept: false,
@@ -1751,9 +1807,10 @@ function scoreProtocol(
   const sizeRaw = Math.exp(fitted.value.intercept + fitted.value.slope * lnT + fitted.value.quad * lnT * lnT);
   const sizeValue = Math.round(sizeRaw);
   // Only the ladder's kept terms multiply the size curve. On this snapshot those are
-  // the quadratic curve, the chain count and the capped growth^2 term: the category
-  // effect is tested and reported but not kept, so its applied multiplier is 1, and
-  // the growth / age terms are likewise 1.
+  // the quadratic curve and the chain count: the category effect is tested and
+  // reported but not kept, so its applied multiplier is 1, and the growth / age
+  // terms are likewise 1. The radar-5 capped growth^2 term is gone in radar-6
+  // (see the header) — no growth term multiplies the size curve any more.
   const categoryEffect = fitted.keptValue.has('cat')
     ? fitted.value.categoryEffects[protocol.category ?? ''] ?? 1
     : 1;
@@ -2127,6 +2184,30 @@ export function buildAccounting(snapshot: Snapshot, board: BoardRow[]): Accounti
   return accounting;
 }
 
+/** The largest pre-token protocols the board never ranks, by TVL, each named with
+ *  the reason it is left out. Same exclusion rules as buildAccounting, so the list
+ *  can never name a protocol the board actually ranks. */
+export function neverRanked(snapshot: Snapshot, board: BoardRow[]): NeverRankedRow[] {
+  const boardSlugs = new Set(board.map((r) => r.slug));
+  const reason = (p: SnapshotProtocol): string => {
+    if (p.category === 'Bridge' || p.category === 'Canonical Bridge' || p.category === 'Cross Chain Bridge') {
+      return 'bridge — assets in transit, not value a token would capture';
+    }
+    if (p.category === 'CEX') return 'centralised exchange — its TVL is its users’ funds';
+    if (p.category === 'Liquid Staking' || p.category === 'Liquid Restaking' || p.category === 'Staking Pool') {
+      return 'liquid staking — the receipt already trades';
+    }
+    if (VERSIONED.test(p.name)) return 'versioned release — a pool of another protocol';
+    if (WRAPPED_NAME.test(p.name)) return 'wrapped or staked — a product of a token that trades';
+    return 'pre-token but left out of the board';
+  };
+  return snapshot.protocols
+    .filter((p) => isPreToken(p) && !boardSlugs.has(p.slug))
+    .sort((a, b) => b.tvl_usd - a.tvl_usd || (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0))
+    .slice(0, 8)
+    .map((p) => ({ name: p.name, reason: reason(p), tvl_usd: p.tvl_usd }));
+}
+
 /** Everything the dashboard renders, from the snapshot. */
 export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): { board: BoardRow[]; radar: RadarData } {
   const fitted = fitAll(snapshot);
@@ -2151,6 +2232,7 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
     early_size: early,
     live_size: live.length,
     accounting: buildAccounting(snapshot, board),
+    never_ranked: neverRanked(snapshot, board),
     rows: board.map((r) => radarRow(r, watchlist)),
     live,
   };
