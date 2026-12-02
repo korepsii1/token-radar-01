@@ -1,4 +1,4 @@
-/* Token Radar radar-5. Renders window.RADAR. No network, no clock. */
+/* Token Radar radar-6. Renders window.RADAR. No network, no clock. */
 (function () {
   'use strict';
   var DATA = window.RADAR;
@@ -50,7 +50,9 @@
   function $(id) { return document.getElementById(id); }
   function mr(a, b) { return '<div class="math-row"><span>' + a + '</span><span>' + b + '</span></div>'; }
 
-  /* radar-5 model: quadratic size curve + chain factor + capped growth^2 + survival odds */
+  /* radar-6 model: quadratic size curve + chain factor + survival odds. No growth
+   * term multiplies the value any more — the radar-5 capped growth^2 factor was
+   * removed (sign-blind, coefficient never significant, paired win is noise). */
   function bandFor(y) {
     var bands = M.odds_bands || [];
     for (var i = 0; i < bands.length; i++) {
@@ -70,14 +72,6 @@
     var c = isFinite(M.chain_coef) ? M.chain_coef : 0;
     return Math.exp(c * Math.log(Math.max(1, chainCountOf(row))));
   }
-  /* radar-5 capped growth^2 factor: exp(coef x min(growth^2, 0.09)), growth clamped
-   * to [-60, 120]% first, so |growth| above 30% counts as 30%. 1 when not kept. */
-  function growth2Factor(row) {
-    var c = isFinite(M.growth2_coef) ? M.growth2_coef : 0;
-    if (!c) return 1;
-    var g = Math.min(120, Math.max(-60, isFinite(row.change_7d) ? row.change_7d : 0)) / 100;
-    return Math.exp(c * Math.min(g * g, 0.09));
-  }
   function oddsOf(row) {
     if (isFinite(row.launch_odds)) return row.launch_odds;
     var b = bandFor(isFinite(row.age_years) ? row.age_years : (row.age_days || 0) / 365.25);
@@ -88,11 +82,11 @@
     var lt = Math.log(row.tvl_usd);
     return Math.exp(M.size_intercept + M.size_slope * lt + (isFinite(M.size_quad) ? M.size_quad : 0) * lt * lt);
   }
-  function launchValue(row) { return sizeValue(row) * catEffect(row) * chainFactor(row) * growth2Factor(row); }
+  function launchValue(row) { return sizeValue(row) * catEffect(row) * chainFactor(row); }
   function recompute(row) {
     var lv = launchValue(row), odds = oddsOf(row);
     var implied = Math.max(1, Math.round(lv * odds));
-    return { size: sizeValue(row), cf: chainFactor(row), g2: growth2Factor(row), ce: catEffect(row), launch: lv, odds: odds, implied: implied };
+    return { size: sizeValue(row), cf: chainFactor(row), ce: catEffect(row), launch: lv, odds: odds, implied: implied };
   }
   function fnv1a(s) {
     var h = 0x811c9dc5;
@@ -100,7 +94,7 @@
     return ('0000000' + h.toString(16)).slice(-8);
   }
 
-  /* Farming economics (the verdict rule, radar-5): FARM only when the net beats the
+  /* Farming economics (the verdict rule, radar-6): FARM only when the net beats the
    *  T-bill return on the ticket (net > $0 — gas and forgone T-bill are already costs)
    *  AND earns more than $25 per hour of work. MARGINAL beats the T-bill but not
    *  $25/hour; SKIP loses to the T-bill. The old rule (net >= $25 alone) farmed
@@ -235,7 +229,7 @@
         if (Math.abs(rc.implied - rows[i].implied_value_usd) > Math.max(1, rows[i].implied_value_usd * 0.001)) bad++;
       }
       checks.push({ label: (n - bad) + '/' + n + ' rows recomputed', ok: bad === 0 });
-    } else checks.push({ label: 'rows recomputed (needs radar-5 data)', ok: null });
+    } else checks.push({ label: 'rows recomputed (needs radar-6 data)', ok: null });
     var ranksOk = true, riseOk = true;
     for (i = 0; i < n; i++) {
       if (rows[i].rank !== i + 1) ranksOk = false;
@@ -288,8 +282,6 @@
       case 'age': return r.age_days == null ? -1 : r.age_days;
       case 'odds': return oddsOf(r);
       case 'launch': return r.launch_value_usd || launchValue(r);
-      case 'range': return -(isFinite(r.rank_p5) ? r.rank_p5 : 999);
-      case 'alpha': return r.implied_value_usd / r.tvl_usd;
       case 'net': return econRow(r).net;
       case 'nph': return econRow(r).nph;
       default: return r.implied_value_usd;
@@ -326,11 +318,11 @@
       var beta = M.odds_beta || [];
       var se = M.coef_se || {};
       var seTxt = function (v) { return isFinite(v) ? ' ± ' + v.toFixed(2) : ''; };
-      $('formula').innerHTML = 'implied value = launch value × odds · launch value = exp(' + M.size_intercept.toFixed(2) + seTxt(se.size_intercept) + ' + ' + M.size_slope.toFixed(3) + seTxt(se.size_slope) + ' · ln TVL ' + (M.size_quad < 0 ? '− ' : '+ ') + Math.abs(M.size_quad).toFixed(3) + seTxt(se.size_quad) + ' · ln² TVL) × chains<sup>' + M.chain_coef.toFixed(3) + seTxt(se.chain_coef) + '</sup> × growth²<sup>capped</sup> · fit on ' + M.size_n + ' peers, R² ' + M.size_r2.toFixed(2) + ' &nbsp;·&nbsp; odds: 2-year survival forward f = (s(a+2) − s(a)) / (1 − s(a)), s = 0.75 logistic + 0.25 isotonic, Brier ' + M.odds_brier.toFixed(3) + ' (base ' + M.odds_brier_base.toFixed(3) + ', walk-forward ' + M.odds_brier_wf.toFixed(3) + ')' + (beta.length === 5 ? ' · log-odds = ' + beta[0].toFixed(2) + ' + ' + beta[1].toFixed(2) + ' · age in years + ' + beta[2].toFixed(2) + ' ln TVL ' + (beta[3] < 0 ? '− ' : '+ ') + Math.abs(beta[3]).toFixed(2) + ' growth (±30%) + ' + beta[4].toFixed(2) + ' category share (prior k = ' + (isFinite(M.odds_cat_prior) ? M.odds_cat_prior : 100) + ')' : '');
-      $('method-meta').textContent = 'Model ' + DATA.model_version + ': ln(mcap) = ' + M.size_intercept.toFixed(3) + ' ± ' + (isFinite(se.size_intercept) ? se.size_intercept.toFixed(2) : 'n/a') + ' + ' + M.size_slope.toFixed(3) + ' ± ' + (isFinite(se.size_slope) ? se.size_slope.toFixed(2) : 'n/a') + ' ln(TVL) ' + (M.size_quad < 0 ? '− ' : '+ ') + Math.abs(M.size_quad).toFixed(4) + ' ± ' + (isFinite(se.size_quad) ? se.size_quad.toFixed(3) : 'n/a') + ' ln(TVL)², × chains^' + M.chain_coef.toFixed(4) + ', × exp(' + M.growth2_coef.toFixed(3) + ' · min(growth², 0.09)), on ' + M.size_n + ' live peers (R² ' + M.size_r2.toFixed(2) + '). Odds: survival forward 2y on ' + M.odds_n + ' dated peers (Brier ' + M.odds_brier.toFixed(3) + ', walk-forward ' + M.odds_brier_wf.toFixed(3) + '). Coefficient s.e. are bootstrap (100 refits, seed 7); the intercept, slope and quad are jointly determined (ln TVL ≈ 17–21), so their individual s.e. are wide — the curve is pinned where the data lives, not at ln TVL = 0.';
+      $('formula').innerHTML = 'implied value = launch value × odds · launch value = exp(' + M.size_intercept.toFixed(2) + seTxt(se.size_intercept) + ' + ' + M.size_slope.toFixed(3) + seTxt(se.size_slope) + ' · ln TVL ' + (M.size_quad < 0 ? '− ' : '+ ') + Math.abs(M.size_quad).toFixed(3) + seTxt(se.size_quad) + ' · ln² TVL) × chains<sup>' + M.chain_coef.toFixed(3) + seTxt(se.chain_coef) + '</sup> · fit on ' + M.size_n + ' peers, R² ' + M.size_r2.toFixed(2) + ' &nbsp;·&nbsp; odds: 2-year survival forward f = (s(a+2) − s(a)) / (1 − s(a)), s = 0.75 logistic + 0.25 isotonic, Brier ' + M.odds_brier.toFixed(3) + ' (base ' + M.odds_brier_base.toFixed(3) + ', walk-forward ' + M.odds_brier_wf.toFixed(3) + ')';
+      $('method-meta').textContent = 'Model ' + DATA.model_version + ': ln(mcap) = ' + M.size_intercept.toFixed(3) + ' ± ' + (isFinite(se.size_intercept) ? se.size_intercept.toFixed(2) : 'n/a') + ' + ' + M.size_slope.toFixed(3) + ' ± ' + (isFinite(se.size_slope) ? se.size_slope.toFixed(2) : 'n/a') + ' ln(TVL) ' + (M.size_quad < 0 ? '− ' : '+ ') + Math.abs(M.size_quad).toFixed(4) + ' ± ' + (isFinite(se.size_quad) ? se.size_quad.toFixed(3) : 'n/a') + ' ln(TVL)², × chains^' + M.chain_coef.toFixed(4) + ', no growth term (radar-5 growth² removed: sign-blind, coef 11.343 ± 10.212), on ' + M.size_n + ' live peers (R² ' + M.size_r2.toFixed(2) + '). Odds: survival forward 2y on ' + M.odds_n + ' dated peers (Brier ' + M.odds_brier.toFixed(3) + ', walk-forward ' + M.odds_brier_wf.toFixed(3) + '). Coefficient s.e. are bootstrap (100 refits, seed 7); the intercept, slope and quad are jointly determined (ln TVL ≈ 17–21), so their individual s.e. are wide — the curve is pinned where the data lives, not at ln TVL = 0.';
     } else {
-      $('formula').textContent = 'implied value = launch value × launch odds (radar-5 fields not in this data file).';
-      $('method-meta').textContent = 'Model ' + DATA.model_version + ': no radar-5 fit in this data file; the board still ranks by implied value.';
+      $('formula').textContent = 'implied value = launch value × launch odds (radar-6 fields not in this data file).';
+      $('method-meta').textContent = 'Model ' + DATA.model_version + ': no radar-6 fit in this data file; the board still ranks by implied value.';
     }
     // accounting
     if (Array.isArray(DATA.accounting)) {
@@ -346,6 +338,11 @@
     } else {
       $('acct-note').textContent = 'accounting not in this data file';
     }
+    // never ranked, named: the largest pre-token protocols the board leaves out
+    var nr = DATA.never_ranked || [];
+    $('never-list').innerHTML = nr.map(function (n) {
+      return '<li><b>' + esc(n.name) + '</b> <span class="tvl">' + fmtMoney(n.tvl_usd) + '</span> — <span>' + esc(n.reason) + '</span></li>';
+    }).join('');
     // verification strip
     $('verify').innerHTML = verify().map(function (c) {
       return '<span class="vchk ' + (c.ok === true ? 'ok' : c.ok === false ? 'bad' : 'na') + '">' + (c.ok === true ? '✓ ' : c.ok === false ? '✗ ' : '– ') + esc(c.label) + '</span>';
@@ -365,7 +362,7 @@
   }
   function renderEvidence() {
     var grid = $('ev-grid');
-    if (!HASFIT) { grid.innerHTML = '<p class="ev-none">Out-of-sample evidence ships with the radar-5 model.</p>'; return; }
+    if (!HASFIT) { grid.innerHTML = '<p class="ev-none">Out-of-sample evidence ships with the radar-6 model.</p>'; return; }
     function termTable(title, terms, isBrier) {
       var kept = terms.filter(function (t) { return t.kept; }).length;
       var body = terms.map(function (t) {
@@ -379,7 +376,7 @@
       '<table class="ev"><thead><tr><th scope="col">Share of real caps inside the band</th><th scope="col" class="num">Stated</th><th scope="col" class="num">In-sample</th><th scope="col" class="num">Leave-one-out</th><th scope="col" class="num">Walk-forward</th></tr></thead><tbody>' +
       '<tr><td>inside P25–P75</td><td class="num">50%</td><td class="num">' + pct1(M.range_within_p2575) + '</td><td class="num">' + pct1(M.range_loo_p2575) + '</td><td class="num">' + pct1(M.range_wf_p2575) + '</td></tr>' +
       '<tr><td>inside P10–P90</td><td class="num">80%</td><td class="num">' + pct1(M.range_within_p1090) + '</td><td class="num">' + pct1(M.range_loo_p1090) + '</td><td class="num">' + pct1(M.range_wf_p1090) + '</td></tr></tbody></table>' +
-      '<p class="ev-note">The bands are honest in-sample and leave-one-out, but walk-forward the P10–P90 band holds only ' + pct1(M.range_wf_p1090) + ' of later listings instead of the stated 80% — later listings are harder to price than the fit admits. The rank range column is a separate, wider honesty check: 200 bootstrap refits of the whole model.</p>' +
+      '<p class="ev-note">Walk-forward the P10–P90 band holds only ' + pct1(M.range_wf_p1090) + ' of later listings (stated 80%) — later listings are harder to price than the fit admits. Each row&rsquo;s detail view shows its P5–P95 rank across 200 bootstrap refits of the whole model.</p>' +
       '<h3 class="ev-sub">The odds record</h3>' +
       '<table class="ev"><thead><tr><th scope="col">Years</th><th scope="col" class="num">Peers</th><th scope="col" class="num">Recorded</th></tr></thead><tbody>' +
       (M.odds_bands || []).map(function (b) {
@@ -396,14 +393,14 @@
       coefRow('Size slope, ln TVL', M.size_slope, se.size_slope) +
       coefRow('Size quad, ln² TVL', M.size_quad, se.size_quad) +
       coefRow('Chain coef, ln chains', M.chain_coef, se.chain_coef) +
-      coefRow('Growth² coef, capped', M.growth2_coef, se.growth2_coef) +
+      '<tr><td>Growth² coef, capped — removed in radar-6</td><td class="num">—</td><td class="num">—</td></tr>' +
       (M.odds_beta || []).map(function (b, i) {
         return coefRow('Odds beta[' + i + '] ' + ['const', 'age (years)', 'ln TVL', 'growth ±30%', 'category share'][i], b, seBeta[i]);
       }).join('') + '</tbody></table>' +
-      '<p class="ev-note">Standard errors are bootstrap (100 refits, seed 7, resampling comparables and peers). The intercept, slope and quad are jointly determined, so their individual s.e. are wide; the growth² coef is noisy too (11.343 ± ' + (isFinite(se.growth2_coef) ? se.growth2_coef.toFixed(2) : 'n/a') + ') — it is kept because it wins both held-out tests, not because it is precisely estimated.</p></div>';
+      '<p class="ev-note">Standard errors are bootstrap (100 refits, seed 7, resampling comparables and peers). The intercept, slope and quad are jointly determined, so their individual s.e. are wide. The radar-5 growth² coef (11.343 ± 10.212) was noisy enough to cover zero, and a paired bootstrap could not tell its ladder win from the baseline — so radar-6 removed the term instead of keeping it for a point-estimate win.</p></div>';
     grid.innerHTML = termTable('Value if it launches · typical miss', M.terms_value || [], false) +
       termTable('Token odds · Brier score', M.terms_odds || [], true) + range + coefBlock +
-      '<p class="ev-note">Control: the placebo row in the value table is the next protocol&rsquo;s 7-day growth in slug order — it carries no signal about this protocol, so it must fail, and it does. A term is kept only when it lowers the miss in both tests. Rejected in the lab and not re-tested here: Platt and isotonic calibration, Elastic Net, Weibull survival, Cook&rsquo;s-distance and Tukey robust fits, lnTVL × chains, and TVL Stability / Chain HHI (the snapshot has no TVL series and no TVL per chain, so neither can be computed). CRPS is not reported: none of the top 10 entries reports it.</p>';
+      '<p class="ev-note">Control: the placebo row in the value table is the next protocol&rsquo;s 7-day growth in slug order — it carries no signal about this protocol, so it must fail, and it does. A term is kept only when it lowers the miss in both tests. Rejected in radar-6 (lab-radar6): the capped growth² term (sign-blind, coef not significant, paired win is noise) and its signed-growth and |growth| replacements (both lose leave-one-out outright). Rejected in the lab and not re-tested here: Platt and isotonic calibration, Elastic Net, Weibull survival, Cook&rsquo;s-distance and Tukey robust fits, lnTVL × chains, and TVL Stability / Chain HHI (the snapshot has no TVL series and no TVL per chain, so neither can be computed). CRPS is not reported: none of the top 10 entries reports it.</p>';
   }
 
   /* board rendering */
@@ -439,8 +436,6 @@
         '<td class="num">' + oddsCell(r) + '</td>' +
         '<td class="num">' + fmtMoney(lv) + '</td>' +
         '<td class="num"><span class="implied">' + fmtMoney(r.implied_value_usd) + '</span>' + range + '</td>' +
-        '<td class="num">' + (isFinite(r.rank_p5) && isFinite(r.rank_p95) ? '<span title="P5–P95 rank across 200 bootstrap refits (seed 7)">' + r.rank_p5 + '–' + r.rank_p95 + '</span>' : '<span class="na">n/a</span>') + '</td>' +
-        '<td class="num">' + (r.implied_value_usd / r.tvl_usd).toFixed(3) + 'x</td>' +
         '<td class="num"><span class="verdict v-' + e.verdict + '">' + vLabel(e.verdict) + '</span><span class="psub">' + fmtSigned(e.net) + ' · ' + fmtMoney(e.costs) + '</span></td>' +
         '<td class="num"><span class="' + (e.nph >= 0 ? 'pos' : 'neg') + '">' + fmtSigned(e.nph) + '</span></td>' +
         '<td>' + esc(planLabel(r)) + '</td></tr>';
@@ -557,7 +552,8 @@
     var e = econRow(row);
     var comps = live.filter(function (l) { return l.category === row.category; })
       .sort(function (a, b) { return (b.mcap_usd || 0) - (a.mcap_usd || 0); });
-    var compRows = comps.map(function (l) {
+    var compsShown = comps.slice(0, 5);
+    var compRows = compsShown.map(function (l) {
       var ratio = (l.mcap_usd !== null && l.mcap_usd !== undefined && l.tvl_usd) ? l.mcap_usd / l.tvl_usd : null;
       return '<tr><td>' + esc(l.name) + '</td><td class="num">' + fmtMoney(l.tvl_usd) + '</td>' +
         '<td class="num">' + fmtMoney(l.mcap_usd) + '</td><td class="num">' + fmtX(ratio) + '</td></tr>';
@@ -592,24 +588,22 @@
         mr('TVL', fmtMoney(row.tvl_usd)) +
         mr('Size curve <span class="m">exp(' + M.size_intercept.toFixed(2) + ' + ' + M.size_slope.toFixed(3) + ' · ln TVL ' + (M.size_quad < 0 ? '− ' : '+ ') + Math.abs(M.size_quad).toFixed(3) + ' · ln² TVL)</span>', fmtMoney(rc.size)) +
         mr('× Chain factor <span class="m">' + chainCountOf(row) + ' chain(s) · coef ' + M.chain_coef.toFixed(3) + '</span>', rc.cf.toFixed(3) + 'x') +
-        mr('× Growth² factor <span class="m">exp(' + M.growth2_coef.toFixed(3) + ' · min(growth², 0.09)) · growth ' + fmtPct(row.change_7d) + '</span>', rc.g2.toFixed(3) + 'x') +
         mr('× Category effect <span class="m">' + esc(row.category || 'Other') + (isFinite(ceN) ? ', ' + ceN + ' live peer(s)' : ', no live peer') + ' — tested, not kept</span>', rc.ce.toFixed(3) + 'x') +
         mr('= Launch value, if it launches', fmtMoney(rc.launch)) +
         oddsRows +
         mr('× Launch odds', Math.round(rc.odds * 100) + '%') +
         mr('= Implied value', fmtMoney(row.implied_value_usd)) +
-        mr('Alpha (implied / TVL)', (row.implied_value_usd / row.tvl_usd).toFixed(3) + 'x') +
         ((isFinite(p25) && isFinite(p75)) ? mr('Honest range P25–P75', fmtMoney(p25) + ' – ' + fmtMoney(p75)) : '') +
         ((isFinite(row.rank_p5) && isFinite(row.rank_p95)) ? mr('Bootstrap rank range <span class="m">P5–P95 across 200 refits of the whole model</span>', 'rank ' + row.rank_p5 + '–' + row.rank_p95) : '') + '</div>';
       matchHtml = '<span class="match ' + (match ? 'ok' : 'bad') + '">' + (match
         ? 'Recomputed from the snapshot figures: ' + fmtMoney(rc.implied) + ' — matches the board.'
         : 'Recomputed: ' + fmtMoney(rc.implied) + ' — differs from the board figure ' + fmtMoney(row.implied_value_usd) + '.') + '</span>';
     } else {
-      mathHtml = '<p class="comp-note">This data file predates radar-5; no fitted breakdown. Board implied value: <b>' + fmtMoney(row.implied_value_usd) + '</b> · Alpha (implied / TVL): ' + (row.implied_value_usd / row.tvl_usd).toFixed(3) + 'x.</p>';
+      mathHtml = '<p class="comp-note">This data file predates radar-6; no fitted breakdown. Board implied value: <b>' + fmtMoney(row.implied_value_usd) + '</b>.</p>';
       matchHtml = '';
     }
     var compNote = 'Category effect ' + esc(row.category || 'Other') + ': ' + catEffect(row).toFixed(3) + 'x — tested, not kept, so the multiple applied above is 1.00x' +
-      (comps.length ? ', from the live protocols in this category below.' : '. No live peer in this category.');
+      (comps.length ? ', from the ' + (comps.length > 5 ? 'largest 5 of ' + comps.length : comps.length) + ' live protocol(s) in this category below.' : '. No live peer in this category.');
     var nearest = live.slice().sort(function (a, b) {
       return Math.abs(Math.log(a.tvl_usd) - Math.log(row.tvl_usd)) - Math.abs(Math.log(b.tvl_usd) - Math.log(row.tvl_usd));
     }).slice(0, 5);
