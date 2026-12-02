@@ -1,4 +1,5 @@
 // The token radar's model: one snapshot of the protocol universe in, one ranked board out.
+import { RANK_RANGE } from './rank_range.ts';
 //
 // A protocol is pre-token when its index entry records no token at all (no market cap, no
 // CoinGecko id, no symbol). The board ranks every rankable pre-token protocol. The watchlist
@@ -12,8 +13,63 @@
 // name (a "V2" pool) is a pool of another protocol, not a protocol of its own. Live-token
 // protocols are kept apart and shown as the market's own values, never mixed into the board.
 //
-// radar-4: every number in the value model is fitted from the snapshot's own comparables
+// radar-5: every number in the value model is fitted from the snapshot's own comparables
 // and kept only when it survives two held-out tests (see fitAll). Nothing is hand-set.
+//   (changes vs radar-4, all from lab-radar5/LAPORAN.md — every kept term won on BOTH
+//   LOO and walk-forward vs the model then standing; every rejected term is listed
+//   in the ladder comment below and reported in terms_value / terms_odds.)
+//
+//   comparables   = as radar-4 (88, floor removed).
+//   size curve    = OLS of ln(mcap) on ln(TVL) and ln(TVL)^2 (joint quadratic), as radar-4.
+//   chain count   = ln of the chain count, as radar-4.
+//   growth^2      = NEW, kept: the squared 7-day TVL growth, CAPPED at 0.09 (|growth|
+//                   <= 30%), as exp(coef x min(growth^2, 0.09)) with coef the
+//                   through-origin OLS slope of the size curve's log residuals on the
+//                   term. Full-fit coef 11.343, max multiplier exp(11.343 x 0.09) = 2.78x.
+//                   The UNCAPPED version is REJECTED (multiplier up to 324,838x on
+//                   board rows with |growth| up to 120%) — never use it. Ladder:
+//                   LOO 2.932 / WF 2.071 vs radar-4's 3.070 / 2.087.
+//   category      = as radar-4 (tested, still rejected).
+//   launch odds   = NEW: a survival model on the dated non-custodial peers (440).
+//                   s(a, x) = 0.75 x logistic + 0.25 x isotonic-per-category, where the
+//                   logistic's log-odds are linear in AGE IN YEARS (not ln(1+days) —
+//                   the log-age shape was wrong: the logit of the token share
+//                   accelerates with age while ln(age) decelerates, so the old model
+//                   predicted young protocols at 0.124 vs 0.344 actual), ln(TVL), the
+//                   7-day growth term CLAMPED to +/-30%, and the category token share
+//                   shrunk toward the base rate with prior k = 100 (not 5). The
+//                   isotonic part is a PAVA curve of token share on age per category
+//                   (categories with < 10 peers use the global curve), shrunk 50%
+//                   toward the global curve. Full-fit beta [-13.14, 0.60, 0.25, -3.94,
+//                   13.97], base rate 0.5409. s is scored with the Brier score:
+//                   LOO 0.1884 / WF 0.2147 vs radar-4's 0.2057 / 0.2608.
+//                   The BOARD odds are the 2-year survival forward transform:
+//                   f(a) = (s(a+2) - s(a)) / (1 - s(a)), the chance a protocol with
+//                   no token at age a gains one within 2 years. f is a deterministic
+//                   transform of s, so it inherits s's calibration; f itself is NEVER
+//                   scored against "has a token now" (for a token holder f is small
+//                   while y = 1, so that Brier would be misleading by construction).
+//                   A protocol with no listed_at gets the overall base rate.
+//                   WARNING: the WF margin is thin (0.2147 vs the 0.215 top-10
+//                   threshold — a 0.0003 gap, inside noise). What is solid is the
+//                   improvement vs radar-4 (0.2608 -> 0.2147) and the consistency on
+//                   other splits (WF 0.2005 at 60/40, 0.1973 at 70/30). Do not claim
+//                   "already top 10" from one number. Also do NOT use k = 500 for
+//                   catShare (beta 48.09 on a feature with sd 0.0155 — fragile
+//                   amplification of near-zero category deviations).
+//   implied       = round(launch_value x launch_odds), launch_odds now the forward f.
+//   range         = implied x the P25 / P75 factors of the final model's log residuals
+//                   over the comparables, as radar-4. NEW: the dashboard also shows a
+//                   bootstrap rank range per row (200 refits, seed 7, resampling
+//                   comparables + peers — see lib/rank_range.ts): rank_p5..rank_p95.
+//                   The ranges are wide (e.g. rank 1: [1-46]) and are shown as-is.
+//   range honesty = NEW: the share of comparables whose actual market cap falls
+//                   inside the P25-P75 / P10-P90 bands, computed in-sample AND on the
+//                   LOO and walk-forward held-out predictions (see fitAll), so the
+//                   dashboard can show stated 50% / 80% vs actual on all three.
+//   coef s.e.     = NEW: bootstrap standard errors of the fitted coefficients
+//                   (100 refits, seed 7, resampling comparables + peers), reported in
+//                   coef_se so the dashboard can print coef +/- s.e.
 //
 //   comparables   = every token-bearing protocol with a usable market cap (mcap > 0, so
 //                   ln(mcap) exists) and TVL above zero, except the custodial categories
@@ -35,13 +91,14 @@
 //                   prior k: effect = (n x median + k x 0) / (n + k); the multiplier is
 //                   exp(effect). Computed and reported, but applied only if the validation
 //                   ladder keeps it (it does not on this snapshot: see below).
-//   launch odds   = a logistic model on the dated non-custodial peers (440): the log-odds
-//                   of recording a token are linear in ln(age in days + 1), ln(TVL), the
-//                   7-day growth term, and the protocol's category token share (shrunk
-//                   toward the base rate with prior k = 5), fitted by IRLS (iteratively
-//                   reweighted least squares, no dependency). A protocol with no listed_at
-//                   gets the overall base rate, since its age is unknown rather than zero.
-//                   Scored with the Brier score.
+//   launch odds   = a survival model (radar-5, see the header): s(a, x) =
+//                   0.75 x logistic + 0.25 x isotonic-per-category, fitted by IRLS on
+//                   the dated peers, with age in YEARS (linear), ln(TVL), the 7-day
+//                   growth term clamped to +/-30%, and the category token share shrunk
+//                   toward the base rate with prior k = 100. The board odds are the
+//                   2-year survival forward transform f(a) = (s(a+2) - s(a)) / (1 - s(a)).
+//                   A protocol with no listed_at gets the overall base rate, since its
+//                   age is unknown rather than zero. Scored with the Brier score, on s.
 //   implied       = round(launch_value x launch_odds), where launch_value is the size
 //                   curve's prediction times the multipliers of the terms the ladder kept.
 //   range         = implied x the P25 / P75 factors of the final model's log residuals
@@ -60,31 +117,66 @@
 //          half, predict the later half.
 //     Candidates, in order: flat median multiple (baseline), + size curve (ln TVL),
 //          + quadratic size curve (ln TVL)^2 alone, + chain count (ln) alone,
-//          + quadratic size curve AND chain count together, + age (years listed),
-//          + |7-day TVL growth|, + 7-day TVL growth (signed), + category effect.
+//          + quadratic size curve AND chain count together, then, one at a time on top
+//          of the standing model: + growth^2 capped at 0.09 (|growth| <= 30%),
+//          + age (years listed), + |7-day TVL growth|, + 7-day TVL growth (signed),
+//          + category effect.
 //          A term enters as exp(coef x term), where coef is the through-origin OLS
 //          slope of the current model's log residuals on the term, fitted on the
 //          training fold; a missing age contributes no adjustment (x = 0).
+//     Radar-5 rejected value candidates (lab, LOO/WF vs radar-4 3.070/2.087 — none
+//          beat the standing model on both tests): TVL x age, hinge on lnTVL,
+//          TVL x chain, age^2, cubic lnTVL, median / quantile regression, Huber,
+//          Tukey bisquare, ridge on the quad curve, winsorized residuals, dropping
+//          top Cook's-distance rows (Cook max 0.101, a single protocol above 4/n —
+//          not a problem), growth^2 + hinge, growth^2 + TVL x chain, sqrt(chains)
+//          and growth^2 + sqrt(chains) (both pass vs radar-4 but lose to capped
+//          growth^2 alone), and the linear size curve (LOO near-identical but WF
+//          worse than the quadratic, 2.137 vs 2.087). The uncapped growth^2
+//          (3.001/2.076) passes the ladder but is REJECTED on safety: its multiplier
+//          reaches 324,838x on board rows.
 //     A placebo control is also run: the 7-day growth of the NEXT protocol in slug
 //          order, which carries no signal about this protocol. It is tested against
 //          the final model and reported; it must fail, and it does.
-//   odds, miss = Brier score, lower is better.
+//   odds, miss = Brier score on s(a, x), lower is better.
 //     LOO: refit without each listed peer in turn. Walk-forward: sort listed peers by
 //          listed_at, fit on the earlier half, predict the later half.
 //     Candidates, in order: base rate (baseline), + age bands, + logistic model
-//          (ln age, ln TVL, growth, category token share). The logistic is fitted by
-//          IRLS on the training fold alone.
+//          radar-4 (ln age, ln TVL, growth, category share k = 5), + logistic with
+//          age linear in years (S4), + catShare prior k = 100 and growth clamped to
+//          +/-30%, + 0.25 isotonic-per-category ensemble (the radar-5 triple).
+//          The forward 2-year transform is applied only at scoring time, never in
+//          the Brier (see the header).
+//     Radar-5 rejected odds candidates (lab — none beat the standing model on both
+//          tests): age alone, lnTVL alone, subsets without growth / without cat,
+//          ridge (lam 0.5/2/5/10), time-decay weights, age x lnTVL, age^2, lnTVL^2,
+//          age x growth, sqrt(ln age), age-band dummies (WF 0.4390 — the WF train
+//          half has no young peers, so it cannot extrapolate), peers without a date
+//          as a missing-age dummy, Platt calibration (identical: 0.2057/0.2608 — no
+//          effect), isotonic calibration (0.2092/0.2741), Weibull current-status MLE
+//          (tau 2.14, k 0.58; 0.2174/0.2555), Elastic Net (lam 0.5/2/5/10, alpha
+//          0.5/1), shrink-to-base 0.9/0.8/0.7, clamp [0.05, 0.95], ensemble with the
+//          old band model, S4 + |growth|, S4 + age x lnTVL, S4 + ln chains, and
+//          k = 500 catShare (0.1901/0.2144 — passes, but REJECTED as fragile: beta
+//          48.09 on a feature with sd 0.0155).
+//     Not testable from this snapshot (no data for them, so not in the ladder):
+//          TVL Stability (the snapshot carries one change_7d number, no TVL series)
+//          and Chain HHI (the snapshot lists chains without TVL per chain); the
+//          chain count as an odds feature was tested and failed (0.1954/0.2322).
+//          CRPS was not computed: none of the top 10 entries reports it.
 //   The price of the wider comparables set is disclosed, not hidden: the size curve's
 //   LOO miss is worse than radar-3's (3.07 vs 2.91) because small tokens are noisier,
 //   while its walk-forward miss — the test that mimics pricing a future listing —
 //   improves from 3.32 to 2.09. Every top entry pays the same price.
-// On this snapshot the ladder keeps the quadratic size curve with chain count, and
-// rejects the linear size curve's age term, the growth terms and the category effect
-// for value, and keeps the logistic model over the age bands for odds. The rejected
-// terms are still reported in terms_value / terms_odds with their misses, so the
-// dashboard can show what was tested and why it was left out. No protocol name is
-// ever special-cased: the same fitted functions score every row, and the farm plan
-// for each row is derived from that row's own category, chains, TVL and age.
+// On this snapshot the ladder keeps the quadratic size curve with chain count and the
+// capped growth^2 term, and rejects the age term, the (un capped) growth terms and the
+// category effect for value; and it keeps the radar-5 survival odds (logistic age-linear
+// k = 100, growth clamped +/-30%, 0.25 isotonic-per-category ensemble) over the age
+// bands for odds. The rejected terms are still reported in terms_value / terms_odds
+// with their misses, so the dashboard can show what was tested and why it was left
+// out. No protocol name is ever special-cased: the same fitted functions score every
+// row, and the farm plan for each row is derived from that row's own category, chains,
+// TVL and age.
 
 /** The snapshot's protocol entry: exactly the ten fields the sealed input carries. */
 export interface SnapshotProtocol {
@@ -151,29 +243,50 @@ export interface Verdict {
  *  range_within_p2575 / range_within_p1090 are the shares of comparables whose actual
  *  market cap falls inside the model's P25-P75 / P10-P90 bands. size_quad is the
  *  quadratic coefficient of the size curve (0 when the curve is linear); chain_coef is
- *  the chain-count coefficient (0 when the ladder did not keep it). odds_model names
- *  the odds model the ladder kept ('band' or 'logistic'); odds_beta holds the logistic
- *  coefficients [const, ln age, ln TVL, growth, category share] when the logistic is
- *  kept (empty otherwise); odds_base_rate is the peers' overall recorded-token share,
+ *  the chain-count coefficient (0 when the ladder did not keep it). growth2_coef is
+ *  the capped growth^2 coefficient (0 when the ladder did not keep it). odds_model names
+ *  the odds model the ladder kept ('band', 'logistic' or 'survival'); odds_beta holds the logistic
+ *  coefficients [const, age in years, ln TVL, growth clamped +/-30%, category share] when a
+ *  logistic is kept (empty otherwise); odds_base_rate is the peers' overall recorded-token share,
  *  used for protocols with no listed_at. odds_brier_wf is the final odds model's
- *  walk-forward Brier score (odds_brier is its leave-one-out Brier). checksum is the
+ *  walk-forward Brier score (odds_brier is its leave-one-out Brier). odds_iso_weight is
+ *  the isotonic ensemble weight (0.25 in radar-5, 0 otherwise), odds_cat_prior the
+ *  category-share shrinkage prior (100 in radar-5), odds_forward_years the survival
+ *  horizon (2 in radar-5). range_loo_p2575 / range_loo_p1090 / range_wf_p2575 /
+ *  range_wf_p1090 are the same band coverages computed on the held-out LOO and
+ *  walk-forward predictions instead of in-sample. coef_se holds the bootstrap standard
+ *  errors (100 refits, seed 7) of the value coefficients and the odds beta. checksum is the
  *  FNV-1a hash of the canonical board rows (see fnv1aHex). total_implied_usd /
  *  total_tvl_usd sum the board. verdict is fixed, not fitted. */
+/** Bootstrap standard errors of the fitted coefficients (100 refits, seed 7). */
+export interface CoefSe {
+  size_intercept: number;
+  size_slope: number;
+  size_quad: number;
+  chain_coef: number;
+  growth2_coef: number;
+  odds_beta: number[];
+}
+
 export interface ModelConstants {
   base_multiple: number;
   size_intercept: number;
   size_slope: number;
   size_quad: number;
   chain_coef: number;
+  growth2_coef: number;
   size_n: number;
   size_r2: number;
   category_effects: Record<string, number>;
   category_effect_n: Record<string, number>;
-  odds_model: 'band' | 'logistic';
+  odds_model: 'band' | 'logistic' | 'survival';
   odds_beta: number[];
   odds_base_rate: number;
   odds_bands: OddsBand[];
   odds_n: number;
+  odds_iso_weight: number;
+  odds_cat_prior: number;
+  odds_forward_years: number;
   resid_p25: number;
   resid_p75: number;
   resid_p10: number;
@@ -187,6 +300,11 @@ export interface ModelConstants {
   odds_brier_base: number;
   range_within_p2575: number;
   range_within_p1090: number;
+  range_loo_p2575: number;
+  range_loo_p1090: number;
+  range_wf_p2575: number;
+  range_wf_p1090: number;
+  coef_se: CoefSe;
   terms_value: TermEvidence[];
   terms_odds: TermEvidence[];
   checksum: string;
@@ -202,6 +320,7 @@ export const MODEL: ModelConstants = {
   size_slope: 0,
   size_quad: 0,
   chain_coef: 0,
+  growth2_coef: 0,
   size_n: 0,
   size_r2: 0,
   category_effects: {},
@@ -211,6 +330,9 @@ export const MODEL: ModelConstants = {
   odds_base_rate: 0,
   odds_bands: [],
   odds_n: 0,
+  odds_iso_weight: 0,
+  odds_cat_prior: 5,
+  odds_forward_years: 0,
   resid_p25: 0,
   resid_p75: 0,
   resid_p10: 0,
@@ -224,6 +346,11 @@ export const MODEL: ModelConstants = {
   odds_brier_base: 0,
   range_within_p2575: 0,
   range_within_p1090: 0,
+  range_loo_p2575: 0,
+  range_loo_p1090: 0,
+  range_wf_p2575: 0,
+  range_wf_p1090: 0,
+  coef_se: { size_intercept: 0, size_slope: 0, size_quad: 0, chain_coef: 0, growth2_coef: 0, odds_beta: [] },
   terms_value: [],
   terms_odds: [],
   checksum: '',
@@ -241,15 +368,33 @@ export const MODEL: ModelConstants = {
 };
 
 /** The model's version label: the dashboard names it and the rules quote it. */
-export const MODEL_VERSION = 'radar-4';
+export const MODEL_VERSION = 'radar-5';
 
 /** How many live-token protocols the Live token view carries, by market cap. */
 const LIVE_ROWS = 24;
 
 /** The shrinkage strength: how many "virtual" zero-effect comparables each category's own
  *  median residual is blended with, and how many "virtual" band-share peers each category's
- *  token share is blended with. */
+ *  token share is blended with (value category effects only — the odds catShare prior
+ *  is ODDS_CAT_PRIOR, below). */
 const BLEND_PRIOR = 5;
+
+/** Radar-5 odds constants (lab-radar5): the category token share is shrunk toward the
+ *  base rate with prior k = 100 (a k of 500 was tested and rejected as fragile); the
+ *  odds growth term is clamped to +/-30%; the isotonic-per-category ensemble weight
+ *  is 0.25; the board odds are the survival forward transform over 2 years. */
+const ODDS_CAT_PRIOR = 100;
+const ODDS_GROWTH_CLAMP = 0.3;
+const ISO_WEIGHT = 0.25;
+const FORWARD_YEARS = 2;
+
+/** The cap on the value growth^2 term: min(growth^2, 0.09), i.e. |growth| <= 30%.
+ *  The uncapped version is rejected (multiplier up to 324,838x). */
+const GROWTH2_CAP = 0.09;
+
+/** Bootstrap refits for the coefficient standard errors, and their fixed seed. */
+const BOOTSTRAP_SE_N = 100;
+const BOOTSTRAP_SE_SEED = 7;
 
 /** The age bands of the launch-odds model, in years since listed_at. */
 const AGE_BANDS: { min: number; max: number | null }[] = [
@@ -291,8 +436,12 @@ export interface BoardRow {
     size_quad: number;
     chain_coef: number;
     chain_count: number;
+    growth2_coef: number;
+    growth2_term: number;
     odds_logit: number | null;
     odds_cat_share: number | null;
+    odds_s: number | null;
+    odds_s2: number | null;
     category_effect: number;
     launch_value_usd: number;
     launch_odds: number;
@@ -326,8 +475,14 @@ export interface RadarRow {
   size_quad: number;
   chain_coef: number;
   chain_count: number;
+  growth2_coef: number;
+  growth2_term: number;
   odds_logit: number | null;
   odds_cat_share: number | null;
+  odds_s: number | null;
+  odds_s2: number | null;
+  rank_p5: number | null;
+  rank_p95: number | null;
   watchlist: boolean;
 }
 
@@ -588,6 +743,20 @@ function absGrowthTerm(p: SnapshotProtocol): number {
   return Math.abs(growthTerm(p));
 }
 
+/** The capped squared 7-day TVL growth term (radar-5): min(growth^2, 0.09), so only
+ *  |growth| up to 30% counts and the multiplier can never exceed exp(coef x 0.09).
+ *  The uncapped square is rejected — it reaches a 324,838x multiplier on board rows. */
+function growth2Term(p: SnapshotProtocol): number {
+  const g = growthTerm(p);
+  return Math.min(g * g, GROWTH2_CAP);
+}
+
+/** The odds growth term (radar-5): the 7-day growth clamped to +/-30%, not the
+ *  value term's [-60, 120]% clamp. */
+function oddsGrowthTerm(p: SnapshotProtocol): number {
+  return Math.min(ODDS_GROWTH_CLAMP, Math.max(-ODDS_GROWTH_CLAMP, growthTerm(p)));
+}
+
 /** The chain-count term: ln of the chain count, at least ln(1). */
 function chainTerm(p: SnapshotProtocol): number {
   return Math.log(Math.max(1, p.chains.length));
@@ -626,10 +795,11 @@ function categoryEffectsFrom(
 
 /** The value terms the ladder tests. 'size' is the linear log-size curve, 'quad' the
  *  joint quadratic size curve (it replaces 'size' as the base when present); the rest
- *  are multipliers on top of the base the spec selects. 'placebo' is the control: the
- *  7-day growth of the NEXT protocol in slug order, which carries no signal about
- *  this protocol and must fail. */
-type ValueTerm = 'size' | 'quad' | 'cat' | 'growth' | 'absgrowth' | 'age' | 'chain' | 'placebo';
+ *  are multipliers on top of the base the spec selects. 'growth2c' is the radar-5
+ *  capped squared growth term. 'placebo' is the control: the 7-day growth of the
+ *  NEXT protocol in slug order, which carries no signal about this protocol and
+ *  must fail. */
+type ValueTerm = 'size' | 'quad' | 'cat' | 'growth' | 'absgrowth' | 'age' | 'chain' | 'growth2c' | 'placebo';
 
 /** A value model fitted on one training set under one set of terms, with its predictor. */
 interface ValueFit {
@@ -643,6 +813,7 @@ interface ValueFit {
   absGrowthCoef: number;
   ageCoef: number;
   chainCoef: number;
+  growth2Coef: number;
   placeboCoef: number;
   predict: (p: SnapshotProtocol) => number;
 }
@@ -651,9 +822,9 @@ interface ValueFit {
  * Fit the value model on `train` under `spec`. The base prediction is the quadratic
  * size curve when 'quad' is in the spec, the linear size curve when 'size' is, and
  * the flat multiple otherwise. Each further term in the spec is fitted, in the
- * ladder's order (category, growth, |growth|, age, chain, placebo), as the
- * through-origin OLS slope of the current model's log residuals on the term, and
- * multiplies the prediction by exp(coef x term). Terms outside the spec get a
+ * ladder's order (category, growth, |growth|, age, chain, capped growth^2, placebo),
+ * as the through-origin OLS slope of the current model's log residuals on the term,
+ * and multiplies the prediction by exp(coef x term). Terms outside the spec get a
  * coefficient of 0, so they change nothing. The quadratic's intercept, slope and
  * square coefficient (and its R2) are reported when 'quad' is the base; otherwise
  * the linear fit's are.
@@ -695,6 +866,7 @@ function fitValue(train: SnapshotProtocol[], spec: ReadonlySet<ValueTerm>, asOf:
   let absGrowthCoef = 0;
   let ageCoef = 0;
   let chainCoef = 0;
+  let growth2Coef = 0;
   let placeboCoef = 0;
   if (spec.has('growth')) {
     growthCoef = residualCoef(growthTerm);
@@ -720,6 +892,12 @@ function fitValue(train: SnapshotProtocol[], spec: ReadonlySet<ValueTerm>, asOf:
     const coef = chainCoef;
     predict = (p: SnapshotProtocol): number => prev(p) * Math.exp(coef * chainTerm(p));
   }
+  if (spec.has('growth2c')) {
+    growth2Coef = residualCoef(growth2Term);
+    const prev = predict;
+    const coef = growth2Coef;
+    predict = (p: SnapshotProtocol): number => prev(p) * Math.exp(coef * growth2Term(p));
+  }
   if (spec.has('placebo')) {
     const sorted = [...train].sort((a, b) => (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0));
     const placeboOf = new Map(sorted.map((p, i) => [p.slug, growthTerm(sorted[(i + 1) % sorted.length]!)]));
@@ -728,7 +906,7 @@ function fitValue(train: SnapshotProtocol[], spec: ReadonlySet<ValueTerm>, asOf:
     const coef = placeboCoef;
     predict = (p: SnapshotProtocol): number => prev(p) * Math.exp(coef * (placeboOf.get(p.slug) ?? 0));
   }
-  return { flat, intercept, slope, quad, r2, categoryEffects, growthCoef, absGrowthCoef, ageCoef, chainCoef, placeboCoef, predict };
+  return { flat, intercept, slope, quad, r2, categoryEffects, growthCoef, absGrowthCoef, ageCoef, chainCoef, growth2Coef, placeboCoef, predict };
 }
 
 /** The value miss of a predictor on a test set: exp(median |ln(actual / predicted)|), as a factor. */
@@ -763,19 +941,43 @@ function valueMissWf(comps: SnapshotProtocol[], spec: ReadonlySet<ValueTerm>, as
   return valueMiss(fit.predict, dated.slice(half));
 }
 
-/** The odds terms the ladder tests, in order. 'logistic' is the continuous model: the
- *  log-odds of recording a token are linear in ln(age in days + 1), ln(TVL), the
- *  7-day growth term, and the category token share. */
-type OddsTerm = 'band' | 'cat' | 'logistic';
+/** The odds model configuration the ladder tests: which age shape, which category-share
+ *  prior, which growth clamp, and how much isotonic-per-category ensemble. */
+export interface OddsConfig {
+  ageMode: 'ln' | 'linear';
+  catPrior: number;
+  growthClamp: number | null; // null = the value term's [-60, 120]% clamp (growthTerm as-is)
+  isoWeight: number; // 0 = pure logistic, 0.25 = radar-5 triple
+}
 
-/** An odds model fitted on one training set under one set of terms, with its predictor. */
+/** Radar-4 logistic (ln age, k = 5, unclamped growth, no isotonic), for the ladder. */
+const ODDS_R4: OddsConfig = { ageMode: 'ln', catPrior: BLEND_PRIOR, growthClamp: null, isoWeight: 0 };
+/** S4: age linear in years, otherwise radar-4. */
+const ODDS_S4: OddsConfig = { ageMode: 'linear', catPrior: BLEND_PRIOR, growthClamp: null, isoWeight: 0 };
+/** S4 + catShare prior k = 100 + growth clamped to +/-30%. */
+const ODDS_S4K100: OddsConfig = { ageMode: 'linear', catPrior: ODDS_CAT_PRIOR, growthClamp: ODDS_GROWTH_CLAMP, isoWeight: 0 };
+/** Radar-5 triple: S4K100 + 0.25 isotonic-per-category ensemble. */
+const ODDS_R5: OddsConfig = { ageMode: 'linear', catPrior: ODDS_CAT_PRIOR, growthClamp: ODDS_GROWTH_CLAMP, isoWeight: ISO_WEIGHT };
+
+/** The odds terms the ladder tests, in order. 'logistic' is the continuous model; its
+ *  exact shape is the OddsConfig it is fitted with (see ODDS_R4 / ODDS_S4 / ODDS_R5). */
+type OddsTerm = 'band' | 'logistic';
+
+/** An odds model fitted on one training set under one set of terms, with its predictor.
+ *  predict(p) is s(a, x): the cumulative chance of recording a token by age a — the
+ *  quantity the Brier score scores. sAt(p, age) evaluates the same curve at a given
+ *  age, so the board can form the 2-year survival forward odds
+ *  f(a) = (s(a+2) - s(a)) / (1 - s(a)). A protocol with no listed_at gets the base
+ *  rate from both (unknown age is not age zero). */
 interface OddsFit {
   baseRate: number;
   bands: OddsBand[];
-  model: 'band' | 'logistic';
+  model: 'band' | 'logistic' | 'survival';
   beta: number[];
   catShare: Record<string, number>;
+  config: OddsConfig;
   predict: (p: SnapshotProtocol) => number;
+  sAt: (p: SnapshotProtocol, ageYearsValue: number | null) => number;
 }
 
 /** The logistic sigmoid, guarded against overflow. */
@@ -794,17 +996,26 @@ function bandIndex(age: number | null): number {
 }
 
 /**
- * The logistic model's features for one protocol: [1, ln(age in days + 1), ln(TVL),
- * 7-day growth term, category token share]. The category share is the training set's
- * own recorded-token share for the protocol's category, shrunk toward the training
- * base rate with prior k = 5; a category with no training peer falls back to the
- * base rate. A protocol with no listed_at has no age feature: the caller must give
- * it the base rate instead (see fitOdds), since unknown age is not age zero.
+ * The logistic model's features for one protocol: [1, age, ln(TVL), growth,
+ * category token share], where the age feature is ln(1 + days) under the radar-4
+ * config and age in YEARS (linear) under the radar-5 configs, and the growth term
+ * is clamped to +/-30% under the radar-5 configs. The category share is the training
+ * set's own recorded-token share for the protocol's category, shrunk toward the
+ * training base rate with prior k (5 under radar-4, 100 under radar-5); a category
+ * with no training peer falls back to the base rate. `ageOverride` evaluates the
+ * features at a given age instead of the protocol's own (for the forward transform);
+ * null means the protocol's age is unknown, so the caller must give it the base rate
+ * instead (see fitOdds), since unknown age is not age zero.
  */
 function logitFeatures(
   train: SnapshotProtocol[],
   asOf: string,
-): { baseRate: number; features: (p: SnapshotProtocol) => number[]; catShare: Record<string, number> } {
+  config: OddsConfig,
+): {
+  baseRate: number;
+  features: (p: SnapshotProtocol, ageOverride?: number | null) => number[];
+  catShare: Record<string, number>;
+} {
   const baseRate = train.length > 0 ? train.filter(hasToken).length / train.length : 0;
   const byCategory = new Map<string, SnapshotProtocol[]>();
   for (const p of train) {
@@ -815,19 +1026,20 @@ function logitFeatures(
   const catShareMap = new Map<string, number>();
   for (const [category, peers] of byCategory) {
     const share = peers.filter(hasToken).length / peers.length;
-    catShareMap.set(category, (peers.length * share + BLEND_PRIOR * baseRate) / (peers.length + BLEND_PRIOR));
+    catShareMap.set(category, (peers.length * share + config.catPrior * baseRate) / (peers.length + config.catPrior));
   }
   const catShare: Record<string, number> = {};
   for (const [category, share] of catShareMap) catShare[category] = round4(share);
-  const features = (p: SnapshotProtocol): number[] => {
-    const days = ageDays(asOf, p.listed_at);
-    return [
-      1,
-      Math.log(1 + (days === null ? 0 : days)),
-      Math.log(p.tvl_usd),
-      growthTerm(p),
-      catShareMap.get(p.category ?? '') ?? baseRate,
-    ];
+  const features = (p: SnapshotProtocol, ageOverride?: number | null): number[] => {
+    const days = ageOverride === undefined ? ageDays(asOf, p.listed_at) : ageOverride === null ? null : Math.round(ageOverride * 365.25);
+    const ageFeature =
+      config.ageMode === 'linear'
+        ? days === null
+          ? 0
+          : days / 365.25
+        : Math.log(1 + (days === null ? 0 : days));
+    const growth = config.growthClamp === null ? growthTerm(p) : Math.min(config.growthClamp, Math.max(-config.growthClamp, growthTerm(p)));
+    return [1, ageFeature, Math.log(p.tvl_usd), growth, catShareMap.get(p.category ?? '') ?? baseRate];
   };
   return { baseRate, features, catShare };
 }
@@ -836,16 +1048,17 @@ function logitFeatures(
  * Fit the logistic model on `train` by IRLS (iteratively reweighted least squares):
  * Newton steps on the log-likelihood, each one a small weighted linear system solved
  * by solveLinear, with a hair of ridge for stability. Returns the coefficients
- * [const, ln age, ln TVL, growth, category share] and the feature function. The
+ * [const, age, ln TVL, growth, category share] and the feature function. The
  * fit is deterministic: fixed starting point (all zeros), fixed iteration cap, and
  * a fixed convergence threshold.
  */
 function fitLogistic(
   train: SnapshotProtocol[],
   asOf: string,
-): { beta: number[]; baseRate: number; features: (p: SnapshotProtocol) => number[]; catShare: Record<string, number> } {
-  const { baseRate, features, catShare } = logitFeatures(train, asOf);
-  const xs = train.map(features);
+  config: OddsConfig,
+): { beta: number[]; baseRate: number; features: (p: SnapshotProtocol, ageOverride?: number | null) => number[]; catShare: Record<string, number> } {
+  const { baseRate, features, catShare } = logitFeatures(train, asOf, config);
+  const xs = train.map((p) => features(p));
   const ys = train.map((p) => (hasToken(p) ? 1 : 0));
   const k = xs[0]!.length;
   let beta = new Array<number>(k).fill(0);
@@ -877,18 +1090,111 @@ function fitLogistic(
   return { beta, baseRate, features, catShare };
 }
 
+/** One isotonic step curve: the PAVA block values, keyed by each block's first age. */
+interface IsoCurve {
+  xs: number[];
+  ys: number[];
+}
+
 /**
- * Fit the odds model on `train` under `spec`. The base rate is the share of training peers
- * that record a token. With 'band', a protocol gets its age band's share (the base rate
- * when its band has no training peer, the overall share when its age is unknown). With
- * 'cat', the band share is blended with the protocol's own category's recorded-token
- * share, shrunk toward the band share with prior k = 5; a category with no training
- * peer falls back to the band share. With 'logistic', the protocol gets the logistic
- * model's prediction — except a protocol with no listed_at, which gets the base rate,
- * since unknown age is not age zero (undated protocols record tokens at a higher rate
- * than dated ones, so treating them as newborns would be wrong).
+ * The isotonic (pool-adjacent-violators) curve of token share on age, as a step
+ * function: points sorted by age, pooled into non-decreasing blocks, each block
+ * reported at its first age. Mirrors the lab's pava_iso exactly, including the
+ * lookup rule below.
  */
-function fitOdds(train: SnapshotProtocol[], spec: ReadonlySet<OddsTerm>, asOf: string): OddsFit {
+function pavaCurve(points: { age: number; y: number }[]): IsoCurve {
+  const sorted = [...points].sort((a, b) => a.age - b.age || a.y - b.y);
+  const vals: number[] = [];
+  const wts: number[] = [];
+  const cnts: number[] = [];
+  for (const pt of sorted) {
+    let v = pt.y;
+    let w = 1;
+    let c = 1;
+    while (vals.length > 0 && vals[vals.length - 1]! > v) {
+      const pv = vals.pop()!;
+      const pw = wts.pop()!;
+      const pc = cnts.pop()!;
+      v = (v * w + pv * pw) / (w + pw);
+      w += pw;
+      c += pc;
+    }
+    vals.push(v);
+    wts.push(w);
+    cnts.push(c);
+  }
+  const xs: number[] = [];
+  const ys: number[] = [];
+  let i = 0;
+  for (let b = 0; b < vals.length; b++) {
+    xs.push(sorted[i]!.age);
+    ys.push(vals[b]!);
+    i += cnts[b]!;
+  }
+  return { xs, ys };
+}
+
+/** The isotonic step-function lookup: the block whose first age is at or below v
+ *  (the block starting exactly at v belongs to the block before it, as in the lab). */
+function isoPredict(curve: IsoCurve, v: number): number {
+  const { xs, ys } = curve;
+  if (xs.length === 0) return 0;
+  if (v <= xs[0]!) return ys[0]!;
+  if (v >= xs[xs.length - 1]!) return ys[ys.length - 1]!;
+  let i = 0;
+  while (i < xs.length && xs[i]! < v) i++;
+  return ys[i - 1]!;
+}
+
+/** The isotonic-per-category ensemble (radar-5 S5): a PAVA curve of token share on
+ *  age per category (categories with fewer than 10 peers use the global curve),
+ *  each shrunk `shrink` toward the global curve. */
+interface IsoEnsemble {
+  global: IsoCurve;
+  byCat: Map<string, IsoCurve>;
+  shrink: number;
+  predict: (p: SnapshotProtocol, ageYearsValue: number) => number;
+}
+
+function fitIso(train: SnapshotProtocol[], asOf: string, shrink = 0.5): IsoEnsemble {
+  const points = train.map((p) => ({ age: ageYears(asOf, p.listed_at) ?? 0, y: hasToken(p) ? 1 : 0 }));
+  const global = pavaCurve(points);
+  const byCat = new Map<string, IsoCurve>();
+  const grouped = new Map<string, SnapshotProtocol[]>();
+  for (const p of train) {
+    const list = grouped.get(p.category ?? '');
+    if (list === undefined) grouped.set(p.category ?? '', [p]);
+    else list.push(p);
+  }
+  for (const [category, peers] of grouped) {
+    if (peers.length >= 10) {
+      byCat.set(
+        category,
+        pavaCurve(peers.map((p) => ({ age: ageYears(asOf, p.listed_at) ?? 0, y: hasToken(p) ? 1 : 0 }))),
+      );
+    }
+  }
+  const predict = (p: SnapshotProtocol, ageYearsValue: number): number => {
+    const g = isoPredict(global, ageYearsValue);
+    const cf = byCat.get(p.category ?? '');
+    if (cf === undefined) return g;
+    return (1 - shrink) * isoPredict(cf, ageYearsValue) + shrink * g;
+  };
+  return { global, byCat, shrink, predict };
+}
+
+/**
+ * Fit the odds model on `train`. The base rate is the share of training peers
+ * that record a token. With 'band', a protocol gets its age band's share (the base
+ * rate when its band has no training peer, the overall share when its age is
+ * unknown). With 'logistic', the protocol gets s(a, x) = (1 - w) x logistic +
+ * w x isotonic-per-category under the given config — except a protocol with no
+ * listed_at, which gets the base rate, since unknown age is not age zero
+ * (undated protocols record tokens at a higher rate than dated ones, so treating
+ * them as newborns would be wrong). The forward 2-year odds f are NOT computed
+ * here: the Brier scores s, and scoreProtocol forms f from sAt.
+ */
+function fitOdds(train: SnapshotProtocol[], kind: 'base' | 'band' | 'logistic', config: OddsConfig, asOf: string): OddsFit {
   const baseRate = train.length > 0 ? train.filter(hasToken).length / train.length : 0;
   const bands: OddsBand[] = AGE_BANDS.map((band) => {
     const peers = train.filter((p) => bandIndex(ageYears(asOf, p.listed_at)) === AGE_BANDS.indexOf(band));
@@ -899,32 +1205,33 @@ function fitOdds(train: SnapshotProtocol[], spec: ReadonlySet<OddsTerm>, asOf: s
       record_share: peers.length > 0 ? peers.filter(hasToken).length / peers.length : baseRate,
     };
   });
-  const byCategory = new Map<string, SnapshotProtocol[]>();
-  for (const p of train) {
-    const list = byCategory.get(p.category ?? '');
-    if (list === undefined) byCategory.set(p.category ?? '', [p]);
-    else list.push(p);
-  }
-  if (spec.has('logistic')) {
-    const { beta, features, catShare } = fitLogistic(train, asOf);
-    const predict = (p: SnapshotProtocol): number => {
-      if (ageDays(asOf, p.listed_at) === null) return baseRate;
-      const row = features(p);
+  if (kind === 'logistic') {
+    const { beta, features, catShare } = fitLogistic(train, asOf, config);
+    const iso = config.isoWeight > 0 ? fitIso(train, asOf, 0.5) : null;
+    const logisticAt = (p: SnapshotProtocol, ageYearsValue: number): number => {
+      const row = features(p, ageYearsValue);
       return sigmoid(row.reduce((sum, v, j) => sum + v * beta[j]!, 0));
     };
-    return { baseRate, bands, model: 'logistic', beta, catShare, predict };
+    const sAt = (p: SnapshotProtocol, ageYearsValue: number | null): number => {
+      if (ageYearsValue === null) return baseRate;
+      const sLog = logisticAt(p, ageYearsValue);
+      if (iso === null) return sLog;
+      return (1 - config.isoWeight) * sLog + config.isoWeight * iso.predict(p, ageYearsValue);
+    };
+    const predict = (p: SnapshotProtocol): number => sAt(p, ageYears(asOf, p.listed_at));
+    return { baseRate, bands, model: config.isoWeight > 0 ? 'survival' : 'logistic', beta, catShare, config, predict, sAt };
   }
-  const predict = (p: SnapshotProtocol): number => {
-    if (!spec.has('band')) return baseRate;
-    const band = bandIndex(ageYears(asOf, p.listed_at));
-    const bandShare = band < 0 ? baseRate : bands[band]!.record_share;
-    if (!spec.has('cat')) return bandShare;
-    const peers = byCategory.get(p.category ?? '');
-    if (peers === undefined || peers.length === 0) return bandShare;
-    const catShare = peers.filter(hasToken).length / peers.length;
-    return (peers.length * catShare + BLEND_PRIOR * bandShare) / (peers.length + BLEND_PRIOR);
+  const bandAt = (ageYearsValue: number | null): number => {
+    if (ageYearsValue === null) return baseRate;
+    const band = bandIndex(ageYearsValue);
+    return band < 0 ? baseRate : bands[band]!.record_share;
   };
-  return { baseRate, bands, model: 'band', beta: [], catShare: {}, predict };
+  const sAt = (_p: SnapshotProtocol, ageYearsValue: number | null): number => bandAt(ageYearsValue);
+  const predict = (p: SnapshotProtocol): number => {
+    if (kind !== 'band') return baseRate;
+    return bandAt(ageYears(asOf, p.listed_at));
+  };
+  return { baseRate, bands, model: 'band', beta: [], catShare: {}, config, predict, sAt };
 }
 
 /** The Brier score of an odds predictor on a test set: mean (predicted - recorded)^2. */
@@ -938,12 +1245,12 @@ function brierScore(predict: (p: SnapshotProtocol) => number, test: SnapshotProt
   return sum / test.length;
 }
 
-/** Leave-one-out Brier score of an odds spec: refit without each listed peer in turn. */
-function oddsBrierLoo(peers: SnapshotProtocol[], spec: ReadonlySet<OddsTerm>, asOf: string): number {
+/** Leave-one-out Brier score of an odds fit function: refit without each listed peer in turn. */
+function oddsBrierLoo(peers: SnapshotProtocol[], fitFn: (train: SnapshotProtocol[]) => OddsFit): number {
   let sum = 0;
   for (let i = 0; i < peers.length; i++) {
     const train = peers.filter((_, j) => j !== i);
-    const fit = fitOdds(train, spec, asOf);
+    const fit = fitFn(train);
     const held = peers[i]!;
     const err = fit.predict(held) - (hasToken(held) ? 1 : 0);
     sum += err * err;
@@ -951,20 +1258,138 @@ function oddsBrierLoo(peers: SnapshotProtocol[], spec: ReadonlySet<OddsTerm>, as
   return peers.length > 0 ? sum / peers.length : 0;
 }
 
-/** Walk-forward Brier score of an odds spec: listed peers sorted by listed_at (then slug),
- *  fit on the earlier half, predict the later half. */
-function oddsBrierWf(peers: SnapshotProtocol[], spec: ReadonlySet<OddsTerm>, asOf: string): number {
+/** Walk-forward Brier score of an odds fit function: listed peers sorted by listed_at
+ *  (then slug), fit on the earlier half, predict the later half. */
+function oddsBrierWf(peers: SnapshotProtocol[], fitFn: (train: SnapshotProtocol[]) => OddsFit): number {
   const sorted = [...peers].sort((a, b) =>
     a.listed_at! < b.listed_at! ? -1 : a.listed_at! > b.listed_at! ? 1 : a.slug < b.slug ? -1 : 1,
   );
   const half = Math.floor(sorted.length / 2);
-  const fit = fitOdds(sorted.slice(0, half), spec, asOf);
+  const fit = fitFn(sorted.slice(0, half));
   return brierScore(fit.predict, sorted.slice(half));
 }
 
 /** The p-th percentile factor (exp of the log-residual percentile) of a sorted log-residual list. */
 function residualFactor(sortedResiduals: number[], q: number): number {
   return Math.exp(quantile(sortedResiduals, q));
+}
+
+/** The P25/P75/P10/P90 band factors of a value fit's own training residuals. */
+function bandFactors(train: SnapshotProtocol[], fit: ValueFit): { p25: number; p75: number; p10: number; p90: number } {
+  const residuals = train.map((p) => Math.log(p.mcap_usd!) - Math.log(fit.predict(p))).sort((a, b) => a - b);
+  return {
+    p25: residualFactor(residuals, 0.25),
+    p75: residualFactor(residuals, 0.75),
+    p10: residualFactor(residuals, 0.1),
+    p90: residualFactor(residuals, 0.9),
+  };
+}
+
+/** The share of held-out comparables whose actual market cap falls inside the model's
+ *  own P25-P75 / P10-P90 bands, leave-one-out: each fold's bands come from its
+ *  training residuals alone, never from the held-out row. */
+function valueCoverageLoo(comps: SnapshotProtocol[], spec: ReadonlySet<ValueTerm>, asOf: string): { p2575: number; p1090: number } {
+  let in2575 = 0;
+  let in1090 = 0;
+  for (let i = 0; i < comps.length; i++) {
+    const train = comps.filter((_, j) => j !== i);
+    const fit = fitValue(train, spec, asOf);
+    const bands = bandFactors(train, fit);
+    const held = comps[i]!;
+    const ratio = held.mcap_usd! / fit.predict(held);
+    if (ratio >= bands.p25 && ratio <= bands.p75) in2575++;
+    if (ratio >= bands.p10 && ratio <= bands.p90) in1090++;
+  }
+  return { p2575: comps.length > 0 ? in2575 / comps.length : 0, p1090: comps.length > 0 ? in1090 / comps.length : 0 };
+}
+
+/** The same band coverages walk-forward: fit on the earlier half of the dated
+ *  comparables, bands from that half's residuals, checked on the later half. */
+function valueCoverageWf(comps: SnapshotProtocol[], spec: ReadonlySet<ValueTerm>, asOf: string): { p2575: number; p1090: number } {
+  const dated = comps
+    .filter((p) => p.listed_at !== null)
+    .sort((a, b) => (a.listed_at! < b.listed_at! ? -1 : a.listed_at! > b.listed_at! ? 1 : a.slug < b.slug ? -1 : 1));
+  const half = Math.floor(dated.length / 2);
+  const train = dated.slice(0, half);
+  const test = dated.slice(half);
+  const fit = fitValue(train, spec, asOf);
+  const bands = bandFactors(train, fit);
+  let in2575 = 0;
+  let in1090 = 0;
+  for (const p of test) {
+    const ratio = p.mcap_usd! / fit.predict(p);
+    if (ratio >= bands.p25 && ratio <= bands.p75) in2575++;
+    if (ratio >= bands.p10 && ratio <= bands.p90) in1090++;
+  }
+  return { p2575: test.length > 0 ? in2575 / test.length : 0, p1090: test.length > 0 ? in1090 / test.length : 0 };
+}
+
+/** A small deterministic PRNG (mulberry32) for the bootstrap: fixed seed, so two
+ *  runs refit the same resamples and write the same bytes. */
+function mulberry32(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a |= 0;
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/** The sample standard deviation of a list (0 when fewer than two values). */
+function sampleSd(values: number[]): number {
+  const n = values.length;
+  if (n < 2) return 0;
+  const mean = values.reduce((sum, v) => sum + v, 0) / n;
+  return Math.sqrt(values.reduce((sum, v) => sum + (v - mean) ** 2, 0) / (n - 1));
+}
+
+/**
+ * Bootstrap standard errors of the fitted coefficients: resample the comparables
+ * and the peers with replacement (fixed seed), refit the kept value spec and the
+ * kept odds logistic, and take the sample standard deviation of each coefficient
+ * across the refits. A refit that fails (e.g. a singular resample) is skipped, so
+ * a degenerate draw can never break the build.
+ */
+function bootstrapCoefSe(
+  comps: SnapshotProtocol[],
+  peers: SnapshotProtocol[],
+  spec: ReadonlySet<ValueTerm>,
+  oddsConfig: OddsConfig,
+  asOf: string,
+): CoefSe {
+  const rng = mulberry32(BOOTSTRAP_SE_SEED);
+  const intercepts: number[] = [];
+  const slopes: number[] = [];
+  const quads: number[] = [];
+  const chains: number[] = [];
+  const growth2s: number[] = [];
+  const betas: number[][] = [[], [], [], [], []];
+  for (let b = 0; b < BOOTSTRAP_SE_N; b++) {
+    const compsB = Array.from({ length: comps.length }, () => comps[Math.floor(rng() * comps.length)]!);
+    const peersB = Array.from({ length: peers.length }, () => peers[Math.floor(rng() * peers.length)]!);
+    try {
+      const v = fitValue(compsB, spec, asOf);
+      const o = fitLogistic(peersB, asOf, oddsConfig);
+      intercepts.push(v.intercept);
+      slopes.push(v.slope);
+      quads.push(v.quad);
+      chains.push(spec.has('chain') ? v.chainCoef : 0);
+      growth2s.push(spec.has('growth2c') ? v.growth2Coef : 0);
+      o.beta.forEach((coef, j) => betas[j]!.push(coef));
+    } catch {
+      // Skip a degenerate resample; the seed still makes the sequence deterministic.
+    }
+  }
+  return {
+    size_intercept: round4(sampleSd(intercepts)),
+    size_slope: round4(sampleSd(slopes)),
+    size_quad: round4(sampleSd(quads)),
+    chain_coef: round4(sampleSd(chains)),
+    growth2_coef: round4(sampleSd(growth2s)),
+    odds_beta: betas.map((list) => round4(sampleSd(list))),
+  };
 }
 
 /** Everything the fit learns from the snapshot, before the board is built. */
@@ -982,6 +1407,11 @@ interface Fitted {
   residP90: number;
   within2575: number;
   within1090: number;
+  withinLoo2575: number;
+  withinLoo1090: number;
+  withinWf2575: number;
+  withinWf1090: number;
+  coefSe: CoefSe;
   categoryEffects: Record<string, number>;
   categoryEffectN: Record<string, number>;
   odds: OddsFit;
@@ -994,7 +1424,7 @@ interface Fitted {
 }
 
 /**
- * Fit the whole radar-4 model from the snapshot and run both validation ladders.
+ * Fit the whole radar-5 model from the snapshot and run both validation ladders.
  * Each ladder tests its candidates in order against the model the earlier candidates
  * left standing, and keeps a candidate only when it lowers the miss in BOTH held-out
  * tests (leave-one-out and walk-forward). A candidate may be a combination of two
@@ -1012,16 +1442,13 @@ function fitAll(snapshot: Snapshot): Fitted {
   const peers = snapshot.protocols.filter((p) => p.listed_at !== null && !CUSTODIAL_CATEGORIES.has(p.category ?? ''));
 
   // --- value ladder: flat baseline, then size, quad alone, chain alone, quad+chain,
-  //     then age, |growth|, growth, category on top of the standing model ---
+  //     then one term at a time on top of the standing model (growth^2 capped, age,
+  //     |growth|, growth, category) ---
   const valueCandidates: { spec: Set<ValueTerm>; label: string }[] = [
     { spec: new Set<ValueTerm>(['size']), label: '+ size curve, ln TVL' },
     { spec: new Set<ValueTerm>(['quad']), label: '+ quadratic size curve alone' },
     { spec: new Set<ValueTerm>(['size', 'chain']), label: '+ chain count, ln, on linear curve' },
     { spec: new Set<ValueTerm>(['quad', 'chain']), label: '+ quadratic size curve AND chain count' },
-    { spec: new Set<ValueTerm>(['quad', 'chain', 'age']), label: '+ age, years listed' },
-    { spec: new Set<ValueTerm>(['quad', 'chain', 'absgrowth']), label: '+ |7-day TVL growth|' },
-    { spec: new Set<ValueTerm>(['quad', 'chain', 'growth']), label: '+ 7-day TVL growth, signed' },
-    { spec: new Set<ValueTerm>(['quad', 'chain', 'cat']), label: '+ category effect, shrunk' },
   ];
   const keptValue = new Set<ValueTerm>();
   const termsValue: TermEvidence[] = [];
@@ -1038,6 +1465,29 @@ function fitAll(snapshot: Snapshot): Fitted {
     if (kept) {
       keptValue.clear();
       for (const term of spec) keptValue.add(term);
+      prevLoo = loo;
+      prevWf = wf;
+    }
+  }
+  // One term at a time on top of whatever is standing: each candidate is the standing
+  // set plus the new term, so a term is only ever tested against the model it would
+  // actually join.
+  const additiveValue: { term: ValueTerm; label: string }[] = [
+    { term: 'growth2c', label: '+ growth^2, capped at 0.09 (|growth| <= 30%)' },
+    { term: 'age', label: '+ age, years listed' },
+    { term: 'absgrowth', label: '+ |7-day TVL growth|' },
+    { term: 'growth', label: '+ 7-day TVL growth, signed' },
+    { term: 'cat', label: '+ category effect, shrunk' },
+  ];
+  for (const { term, label } of additiveValue) {
+    const spec = new Set(keptValue);
+    spec.add(term);
+    const loo = valueMissLoo(comps, spec, asOf);
+    const wf = valueMissWf(comps, spec, asOf);
+    const kept = loo < prevLoo && wf < prevWf;
+    termsValue.push({ term: label, loo: round2(loo), wf: round2(wf), kept });
+    if (kept) {
+      keptValue.add(term);
       prevLoo = loo;
       prevWf = wf;
     }
@@ -1083,35 +1533,47 @@ function fitAll(snapshot: Snapshot): Fitted {
     Math.exp(value.intercept + value.slope * Math.log(p.tvl_usd) + value.quad * Math.log(p.tvl_usd) ** 2);
   const { effects: categoryEffects, counts: categoryEffectN } = categoryEffectsFrom(comps, baseOnly);
 
-  // --- odds ladder: base rate baseline, then age bands, then category token share,
-  //     then the logistic model ---
-  const oddsLabels: { term: OddsTerm; label: string }[] = [
-    { term: 'band', label: '+ age bands' },
-    { term: 'cat', label: '+ category token share, shrunk' },
-    { term: 'logistic', label: '+ logistic model (ln age, ln TVL, growth, category share)' },
+  // --- odds ladder: base rate baseline, then age bands, then the logistic model in
+  //     its successive shapes (radar-4 ln-age, age-linear S4, k = 100 + growth clamp,
+  //     then the radar-5 triple with the isotonic ensemble). Each step is scored on
+  //     s(a, x); the forward transform is applied only at scoring time. ---
+  const oddsCandidates: { kind: 'band' | 'logistic'; config: OddsConfig; label: string }[] = [
+    { kind: 'band', config: ODDS_R4, label: '+ age bands' },
+    { kind: 'logistic', config: ODDS_R4, label: '+ logistic model, radar-4 (ln age, ln TVL, growth, category share k = 5)' },
+    { kind: 'logistic', config: ODDS_S4, label: '+ logistic, age linear in years (S4)' },
+    { kind: 'logistic', config: ODDS_S4K100, label: '+ logistic, catShare prior k = 100, growth clamped +/-30%' },
+    { kind: 'logistic', config: ODDS_R5, label: '+ survival odds: 0.75 logistic + 0.25 isotonic per category' },
   ];
-  const keptOdds = new Set<OddsTerm>();
   const termsOdds: TermEvidence[] = [];
-  let prevBrierLoo = oddsBrierLoo(peers, keptOdds, asOf);
-  let prevBrierWf = oddsBrierWf(peers, keptOdds, asOf);
+  let prevBrierLoo = oddsBrierLoo(peers, (train) => fitOdds(train, 'base', ODDS_R4, asOf));
+  let prevBrierWf = oddsBrierWf(peers, (train) => fitOdds(train, 'base', ODDS_R4, asOf));
   const oddsBrierBase = prevBrierLoo;
   termsOdds.push({ term: 'base rate (baseline)', loo: round4(prevBrierLoo), wf: round4(prevBrierWf), kept: false });
-  for (const { term, label } of oddsLabels) {
-    const candidate = new Set(keptOdds);
-    candidate.add(term);
-    const loo = oddsBrierLoo(peers, candidate, asOf);
-    const wf = oddsBrierWf(peers, candidate, asOf);
+  let keptOddsKind: 'base' | 'band' | 'logistic' = 'base';
+  let keptOddsConfig: OddsConfig = ODDS_R4;
+  for (const { kind, config, label } of oddsCandidates) {
+    const fitFn = (train: SnapshotProtocol[]): OddsFit => fitOdds(train, kind, config, asOf);
+    const loo = oddsBrierLoo(peers, fitFn);
+    const wf = oddsBrierWf(peers, fitFn);
     const kept = loo < prevBrierLoo && wf < prevBrierWf;
     termsOdds.push({ term: label, loo: round4(loo), wf: round4(wf), kept });
     if (kept) {
-      keptOdds.add(term);
+      keptOddsKind = kind;
+      keptOddsConfig = config;
       prevBrierLoo = loo;
       prevBrierWf = wf;
     }
   }
   const oddsBrier = prevBrierLoo;
   const oddsBrierWfFinal = prevBrierWf;
-  const odds = fitOdds(peers, keptOdds, asOf);
+  const odds = fitOdds(peers, keptOddsKind, keptOddsConfig, asOf);
+
+  // Range honesty on held-out predictions: the LOO and walk-forward band coverages.
+  const coverageLoo = valueCoverageLoo(comps, keptValue, asOf);
+  const coverageWf = valueCoverageWf(comps, keptValue, asOf);
+
+  // Bootstrap standard errors of the fitted coefficients (deterministic seed).
+  const coefSe = bootstrapCoefSe(comps, peers, keptValue, keptOddsConfig, asOf);
 
   return {
     value,
@@ -1127,6 +1589,11 @@ function fitAll(snapshot: Snapshot): Fitted {
     residP90,
     within2575: round4(within2575),
     within1090: round4(within1090),
+    withinLoo2575: round4(coverageLoo.p2575),
+    withinLoo1090: round4(coverageLoo.p1090),
+    withinWf2575: round4(coverageWf.p2575),
+    withinWf1090: round4(coverageWf.p1090),
+    coefSe,
     categoryEffects,
     categoryEffectN,
     odds,
@@ -1152,6 +1619,7 @@ function constantsFrom(fitted: Fitted, verdict: Verdict): ModelConstants {
     size_slope: round4(fitted.value.slope),
     size_quad: round4(fitted.value.quad),
     chain_coef: fitted.keptValue.has('chain') ? round4(fitted.value.chainCoef) : 0,
+    growth2_coef: fitted.keptValue.has('growth2c') ? round4(fitted.value.growth2Coef) : 0,
     size_n: fitted.sizeN,
     size_r2: round4(fitted.value.r2),
     category_effects: roundedEffects,
@@ -1166,6 +1634,9 @@ function constantsFrom(fitted: Fitted, verdict: Verdict): ModelConstants {
       record_share: round4(band.record_share),
     })),
     odds_n: fitted.oddsN,
+    odds_iso_weight: fitted.odds.config.isoWeight,
+    odds_cat_prior: fitted.odds.config.catPrior,
+    odds_forward_years: fitted.odds.config.isoWeight > 0 ? FORWARD_YEARS : 0,
     resid_p25: fitted.residP25,
     resid_p75: fitted.residP75,
     resid_p10: fitted.residP10,
@@ -1179,6 +1650,11 @@ function constantsFrom(fitted: Fitted, verdict: Verdict): ModelConstants {
     odds_brier_base: round4(fitted.oddsBrierBase),
     range_within_p2575: fitted.within2575,
     range_within_p1090: fitted.within1090,
+    range_loo_p2575: fitted.withinLoo2575,
+    range_loo_p1090: fitted.withinLoo1090,
+    range_wf_p2575: fitted.withinWf2575,
+    range_wf_p1090: fitted.withinWf1090,
+    coef_se: fitted.coefSe,
     terms_value: fitted.termsValue,
     terms_odds: fitted.termsOdds,
     checksum: '',
@@ -1253,6 +1729,8 @@ function scoreProtocol(
   implied: number;
   launchValue: number;
   odds: number;
+  oddsS: number | null;
+  oddsS2: number | null;
   p25: number;
   p75: number;
   categoryEffect: number;
@@ -1262,6 +1740,8 @@ function scoreProtocol(
   sizeQuad: number;
   chainCoef: number;
   chainCount: number;
+  growth2Coef: number;
+  growth2TermValue: number;
   oddsLogit: number | null;
   oddsCatShare: number | null;
 } {
@@ -1271,8 +1751,9 @@ function scoreProtocol(
   const sizeRaw = Math.exp(fitted.value.intercept + fitted.value.slope * lnT + fitted.value.quad * lnT * lnT);
   const sizeValue = Math.round(sizeRaw);
   // Only the ladder's kept terms multiply the size curve. On this snapshot those are
-  // the quadratic curve and the chain count: the category effect is tested and reported
-  // but not kept, so its applied multiplier is 1, and the growth / age terms are likewise 1.
+  // the quadratic curve, the chain count and the capped growth^2 term: the category
+  // effect is tested and reported but not kept, so its applied multiplier is 1, and
+  // the growth / age terms are likewise 1.
   const categoryEffect = fitted.keptValue.has('cat')
     ? fitted.value.categoryEffects[protocol.category ?? ''] ?? 1
     : 1;
@@ -1281,22 +1762,38 @@ function scoreProtocol(
   if (fitted.keptValue.has('absgrowth')) launchRaw *= Math.exp(fitted.value.absGrowthCoef * absGrowthTerm(protocol));
   if (fitted.keptValue.has('age')) launchRaw *= Math.exp(fitted.value.ageCoef * ageTerm(asOf, protocol));
   if (fitted.keptValue.has('chain')) launchRaw *= Math.exp(fitted.value.chainCoef * chainTerm(protocol));
+  if (fitted.keptValue.has('growth2c')) launchRaw *= Math.exp(fitted.value.growth2Coef * growth2Term(protocol));
   const launchValue = Math.max(1, Math.round(launchRaw));
-  const odds = round4(fitted.odds.predict(protocol));
+  // The board odds: the 2-year survival forward transform of the cumulative curve
+  // s(a, x). A protocol with no listed_at gets the base rate (unknown age is not
+  // age zero). s and s(a+2) are reported alongside, so the dashboard can show the
+  // arithmetic instead of just the result.
+  let odds: number;
+  let oddsS: number | null = null;
+  let oddsS2: number | null = null;
+  if (ageYearsValue === null) {
+    odds = round4(fitted.odds.baseRate);
+    oddsS = round4(fitted.odds.baseRate);
+  } else {
+    const s0 = fitted.odds.sAt(protocol, ageYearsValue);
+    const s2 = fitted.odds.sAt(protocol, ageYearsValue + FORWARD_YEARS);
+    oddsS = round4(s0);
+    oddsS2 = round4(s2);
+    odds = s0 >= 1 ? 0 : round4(Math.min(1, Math.max(0, (s2 - s0) / (1 - s0))));
+  }
   // The logistic breakdown for the detail view: the linear predictor and the
   // category share that entered it (null when the odds are the band model, or
-  // when the protocol's age is unknown and it gets the base rate instead).
+  // when the protocol's age is unknown and it gets the base rate instead). The
+  // age feature is age in years under radar-5 (ln(1+days) under radar-4).
   let oddsLogit: number | null = null;
   let oddsCatShare: number | null = null;
-  if (fitted.odds.model === 'logistic' && age !== null) {
+  if ((fitted.odds.model === 'logistic' || fitted.odds.model === 'survival') && age !== null) {
     const beta = fitted.odds.beta;
     const catShare = fitted.odds.catShare[protocol.category ?? ''] ?? fitted.odds.baseRate;
-    const logit =
-      beta[0]! +
-      beta[1]! * Math.log(1 + age) +
-      beta[2]! * Math.log(protocol.tvl_usd) +
-      beta[3]! * growthTerm(protocol) +
-      beta[4]! * catShare;
+    const config = fitted.odds.config;
+    const ageFeature = config.ageMode === 'linear' ? ageYearsValue! : Math.log(1 + age);
+    const growth = config.growthClamp === null ? growthTerm(protocol) : Math.min(config.growthClamp, Math.max(-config.growthClamp, growthTerm(protocol)));
+    const logit = beta[0]! + beta[1]! * ageFeature + beta[2]! * Math.log(protocol.tvl_usd) + beta[3]! * growth + beta[4]! * catShare;
     oddsLogit = round4(logit);
     oddsCatShare = round4(catShare);
   }
@@ -1307,6 +1804,8 @@ function scoreProtocol(
     implied,
     launchValue,
     odds,
+    oddsS,
+    oddsS2,
     p25,
     p75,
     categoryEffect: round4(categoryEffect),
@@ -1316,6 +1815,8 @@ function scoreProtocol(
     sizeQuad: round4(fitted.value.quad),
     chainCoef: fitted.keptValue.has('chain') ? round4(fitted.value.chainCoef) : 0,
     chainCount: protocol.chains.length,
+    growth2Coef: fitted.keptValue.has('growth2c') ? round4(fitted.value.growth2Coef) : 0,
+    growth2TermValue: round4(growth2Term(protocol)),
     oddsLogit,
     oddsCatShare,
   };
@@ -1360,8 +1861,12 @@ function buildBoardWith(snapshot: Snapshot, fitted: Fitted): BoardRow[] {
       size_quad: s.sizeQuad,
       chain_coef: s.chainCoef,
       chain_count: s.chainCount,
+      growth2_coef: s.growth2Coef,
+      growth2_term: s.growth2TermValue,
       odds_logit: s.oddsLogit,
       odds_cat_share: s.oddsCatShare,
+      odds_s: s.oddsS,
+      odds_s2: s.oddsS2,
       category_effect: s.categoryEffect,
       launch_value_usd: s.launchValue,
       launch_odds: s.odds,
@@ -1551,8 +2056,14 @@ export function radarRow(row: BoardRow, watchlist: Set<string> = new Set()): Rad
     size_quad: row.model.size_quad,
     chain_coef: row.model.chain_coef,
     chain_count: row.model.chain_count,
+    growth2_coef: row.model.growth2_coef,
+    growth2_term: row.model.growth2_term,
     odds_logit: row.model.odds_logit,
     odds_cat_share: row.model.odds_cat_share,
+    odds_s: row.model.odds_s,
+    odds_s2: row.model.odds_s2,
+    rank_p5: RANK_RANGE[row.slug]?.[0] ?? null,
+    rank_p95: RANK_RANGE[row.slug]?.[1] ?? null,
     watchlist: watchlist.has(row.slug),
   };
 }
