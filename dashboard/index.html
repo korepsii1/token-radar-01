@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Token Radar — pre-token protocols ranked by implied launch value</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<a class="skip" href="#board">Skip to the ranked board</a>
+<header class="masthead">
+  <div class="wrap masthead-in">
+    <div class="brand">
+      <span class="pulse" aria-hidden="true"></span>
+      <div>
+        <p class="brand-name">Token Radar</p>
+        <p class="brand-tag">Pre-token DeFi, ranked by implied launch value</p>
+      </div>
+    </div>
+    <p class="snapshot"><span id="asof">Snapshot —</span><span id="source">Source —</span></p>
+  </div>
+</header>
+
+<main id="main">
+  <div class="wrap">
+    <section class="hero" aria-labelledby="page-title">
+      <div>
+        <h1 id="page-title">Which pre-token protocol would be worth the most if it launched a token tomorrow?</h1>
+        <p class="lede">Token Radar scores every pre-token protocol by its implied launch value — TVL, scaled by what token-bearing protocols in the same category actually trade at — and ranks the strongest first. Live-token protocols are shown separately at their real market value, never mixed into the ranking.</p>
+      </div>
+      <dl class="stats" aria-label="Snapshot statistics">
+        <div class="stat"><dt>Protocols ranked</dt><dd id="stat-ranked">—</dd></div>
+        <div class="stat"><dt>Watchlist</dt><dd id="stat-watch">—</dd></div>
+        <div class="stat"><dt>TVL floor</dt><dd id="stat-floor">—</dd></div>
+        <div class="stat"><dt>Model</dt><dd id="stat-model">—</dd></div>
+      </dl>
+    </section>
+
+    <section class="board" id="board" aria-labelledby="board-title" tabindex="-1">
+      <h2 id="board-title" class="sr-only">Ranked board</h2>
+
+      <div class="tabs" role="tablist" aria-label="Board view">
+        <button type="button" role="tab" id="tab-pre" aria-selected="true" data-tab="pre">Pre-token board</button>
+        <button type="button" role="tab" id="tab-live" aria-selected="false" data-tab="live">Live tokens</button>
+      </div>
+
+      <div class="controls" id="controls">
+        <div class="field grow">
+          <label for="q">Search</label>
+          <input type="search" id="q" placeholder="Search name or slug…" autocomplete="off" aria-label="Search protocols by name or slug">
+        </div>
+        <div class="field">
+          <label for="cat">Category</label>
+          <select id="cat" aria-label="Filter by category"></select>
+        </div>
+        <div class="field">
+          <label for="chain">Chain</label>
+          <select id="chain" aria-label="Filter by chain"></select>
+        </div>
+        <label class="toggle" for="watch">
+          <input type="checkbox" id="watch">
+          <span>Watchlist only</span>
+        </label>
+      </div>
+
+      <p class="count" id="count" role="status" aria-live="polite"></p>
+
+      <div class="table-wrap" id="table-wrap">
+        <table id="board-table">
+          <caption>Pre-token protocols, strongest implied value first. Select a row for the value breakdown and farm plan.</caption>
+          <thead>
+            <tr>
+              <th scope="col"><button type="button" data-sort="rank" aria-label="Sort by rank">Rank</button></th>
+              <th scope="col"><button type="button" data-sort="name" aria-label="Sort by protocol name">Protocol</button></th>
+              <th scope="col"><button type="button" data-sort="category" aria-label="Sort by category">Category</button></th>
+              <th scope="col"><button type="button" data-sort="chains" aria-label="Sort by chain count">Chains</button></th>
+              <th scope="col" class="num"><button type="button" data-sort="tvl" aria-label="Sort by TVL">TVL</button></th>
+              <th scope="col" class="num"><button type="button" data-sort="change" aria-label="Sort by 7-day change">7d</button></th>
+              <th scope="col" class="num"><button type="button" data-sort="implied" aria-label="Sort by implied value">Implied value</button></th>
+            </tr>
+          </thead>
+          <tbody id="tbody"></tbody>
+        </table>
+        <div class="empty" id="empty" hidden>
+          <h3>No protocols match these filters</h3>
+          <p>Clear the search or widen the category and chain filters to see the board again.</p>
+          <button type="button" id="clear-filters">Clear filters</button>
+        </div>
+      </div>
+
+      <div class="table-wrap" id="live-wrap" hidden>
+        <table id="live-table">
+          <caption>Live-token protocols at their market value. These already trade, so their market cap is a fact, not a model — they are set aside from the pre-token ranking.</caption>
+          <thead>
+            <tr>
+              <th scope="col">Protocol</th>
+              <th scope="col">Category</th>
+              <th scope="col">Chains</th>
+              <th scope="col" class="num">TVL</th>
+              <th scope="col" class="num">7d</th>
+              <th scope="col" class="num">Market cap</th>
+              <th scope="col" class="num">Mcap / TVL</th>
+            </tr>
+          </thead>
+          <tbody id="live-tbody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="method" aria-labelledby="method-title">
+      <h2 id="method-title">How the ranking works</h2>
+      <p class="formula">implied value = TVL &times; category multiple &times; growth factor &times; maturity factor &times; breadth factor</p>
+      <p>The <strong>category multiple</strong> is the median market-cap / TVL ratio of token-bearing protocols in the same category, computed from this snapshot — but only from comparables of meaningful size (TVL at or above the $50M floor), each ratio winsorized, then shrunk toward the market-wide median so a thin category cannot be priced by one or two noisy neighbours. A lending protocol is priced like lending protocols, not like DEXs. The <strong>growth factor</strong> rewards or penalises 7-day TVL change, the <strong>maturity factor</strong> rewards protocols that have run longer with no token, and the <strong>breadth factor</strong> rewards being live on more chains. The board ranks pre-token protocols whose TVL is a meaningful proxy for a token launch; custodial categories — bridges, liquid staking and staking pools, centralised exchanges — are left out of the early rows, because their TVL is assets held for users rather than value the protocol captures, and a wrapped or staked asset already is a token that trades. The watchlist is always ranked in full. Live-token protocols are listed separately at their market cap. This is an estimate, not a price and not investment advice.</p>
+      <p class="method-meta" id="method-meta"></p>
+    </section>
+
+    <footer class="foot">
+      <p>Snapshot data: <span id="foot-source">—</span>. Implied values are model estimates from TVL and category multiples, not prices. Farm plans describe on-chain actions; check each protocol's own points or rewards page before acting, and never pay to claim.</p>
+    </footer>
+  </div>
+</main>
+
+<dialog id="detail" aria-labelledby="detail-title">
+  <div id="detail-body"></div>
+</dialog>
+
+<script src="../data.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
